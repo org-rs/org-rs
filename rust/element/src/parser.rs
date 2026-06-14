@@ -571,8 +571,12 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                                     .iter()
                                     .all(|&b| b == b' ' || b == b'\t' || b == b'\n')
                             {
-                                let para = self.paragraph_parser(
-                                    crate::affiliated::ElementSpan::new(content).build(),
+                                let para_objects = self.parse_objects(content, |_| true);
+                                let para = self.arena.alloc_with_children(
+                                    SyntaxNode::new(Syntax::Paragraph, content, self.bump)
+                                        .content(content)
+                                        .build(),
+                                    para_objects,
                                 );
                                 children.push(para);
                             }
@@ -1799,7 +1803,7 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             .find(|&(_, c)| {
                 !matches!(
                     c,
-                    '.' | ',' | ':' | ';' | '!' | '?' | '/' | ')' |
+                    '.' | ',' | ':' | ';' | '!' | '?' | ')' |
                     '\u{00AB}' | '\u{00BB}' |
                     // CJK full stops / commas that Emacs also excludes
                     '\u{3001}' | '\u{3002}' |
