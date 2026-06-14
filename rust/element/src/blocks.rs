@@ -431,6 +431,16 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
         let Some(bounds) = find_block_bounds(self.input, start, limit, "SRC") else {
             return self.block_fallback(Interval { start, end: limit }, "SRC");
         };
+        // When `#+end_src` is not found within the section limit, the
+        // returned bounds extend to `limit` without closing the block.
+        // This happens when a `**` headline inside the src-block content
+        // prematurely ends the section.  Emacs falls back to paragraph
+        // (or whatever element `#+begin_src` would naturally become) in
+        // this case, so delegate to `paragraph_parser`.
+        if bounds.content.end >= limit {
+            return self
+                .paragraph_parser(crate::affiliated::ElementSpan::new((start, limit)).build());
+        }
         let value = &self.input[bounds.content.start..bounds.content.end];
         let first_line_end =
             memchr(b'\n', &self.input.as_bytes()[start..limit]).map_or(limit, |i| start + i);
