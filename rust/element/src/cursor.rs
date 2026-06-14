@@ -116,7 +116,9 @@ impl Metric for LinesMetric {
 
     #[inline]
     fn prev(s: &str, offset: usize) -> Option<usize> {
-        debug_assert!(offset > 0, "caller is responsible for validating input");
+        if offset == 0 {
+            return None;
+        }
         memrchr(b'\n', &s.as_bytes()[..offset - 1]).map(|pos| pos + 1)
     }
 
@@ -270,6 +272,9 @@ impl<'a> Cursor<'a> {
                 break;
             }
         }
+        // The loop may have stopped on a UTF-8 continuation byte (the tail of a
+        // multi-byte character).  Adjust backward to the nearest char boundary.
+        self.set(self.pos);
         self.pos
     }
 
@@ -803,6 +808,17 @@ mod test {
         let mut cursor = Cursor::new(rope, rope.len() - 1);
         cursor.skip_whitespace_backwards();
         assert_eq!(cursor.get_next_char().unwrap(), 'z');
+    }
+
+    #[test]
+    fn skip_whitespace_backwards_multibyte() {
+        // Multi-byte character "é" (U+00E9, bytes C3 A9) followed by whitespace.
+        // Cursor starts at the space (byte 2). skip_whitespace_backwards must
+        // adjust past the whitespace and land on a valid char boundary.
+        let rope = "é ";
+        let mut cursor = Cursor::new(rope, 2);
+        cursor.skip_whitespace_backwards();
+        assert_eq!(cursor.get_next_char().unwrap(), 'é');
     }
 
     #[test]

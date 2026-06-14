@@ -2387,7 +2387,12 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             if abs_pos > 0 {
                 let prev = self.input.as_bytes()[abs_pos - 1];
                 if prev.is_ascii_alphanumeric() || prev == b'_' {
+                    // Advance past this byte to the next char boundary
+                    // (text may contain multi-byte UTF-8 characters)
                     pos += 1;
+                    while pos < limit && !text.is_char_boundary(pos) {
+                        pos += 1;
+                    }
                     continue;
                 }
             }
@@ -2419,6 +2424,9 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             }
 
             pos += 1;
+            while pos < limit && !text.is_char_boundary(pos) {
+                pos += 1;
+            }
         }
 
         None
