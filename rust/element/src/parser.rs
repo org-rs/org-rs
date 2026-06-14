@@ -63,6 +63,11 @@ pub enum ParseGranularity {
 pub enum ParserMode {
     Nil,
     FirstSection,
+    /// Content of the first section (before the first headline).  Emacs calls
+    /// this `top-comment`: it permits a leading property drawer or a property
+    /// drawer immediately following a top comment, but does not itself open a
+    /// new section.
+    TopComment,
     Section,
     Planning,
     Item,
@@ -408,6 +413,11 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 Item => ParserMode::Planning,
                 PlainList => ParserMode::Item,
                 PropertyDrawer => ParserMode::NodeProperty,
+                // Recursing into the *first* section enters top-comment mode
+                // (Emacs: `first-section` → `top-comment`), which permits the
+                // leading property-drawer / top-comment shortcut without opening
+                // another section.  Every other section advances to planning.
+                Section if mode == ParserMode::FirstSection => ParserMode::TopComment,
                 Section => ParserMode::Planning,
                 Table => ParserMode::TableRow,
                 FootnoteDefinition => ParserMode::FootnoteDefinition,
@@ -425,6 +435,9 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 // top-comment / first-section: after a comment, expect a
                 // property drawer (Emacs: `top-comment + comment → property-drawer`).
                 (PmFirstSection, Comment) => PmPropertyDrawer,
+                (ParserMode::TopComment, Comment) => PmPropertyDrawer,
+                // Any other element ends the top-comment shortcut (Emacs: nil).
+                (ParserMode::TopComment, _) => PmNil,
                 _ => match syntax {
                     Item => ParserMode::Item,
                     NodeProperty => ParserMode::NodeProperty,

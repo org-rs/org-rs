@@ -115,54 +115,43 @@ fn is_end_line(line: &str) -> bool {
 fn is_property_drawer_allowed(mode: ParserMode, input: &str, pos: usize) -> bool {
     use ParserMode::*;
     match mode {
-        PropertyDrawer | FirstSection => true,
+        PropertyDrawer | FirstSection | TopComment => true,
         Planning | Nil => {
+            // Emacs (`org-element--current-element`, planning mode) allows a
+            // property drawer only when the *immediately* preceding line begins
+            // with `*` — i.e. `(eq ?* (char-after (line-beginning-position 0)))`.
+            // It does NOT skip blank or comment lines: a blank line between the
+            // headline and `:PROPERTIES:` makes it a regular drawer.
             let bytes = input.as_bytes();
-            let mut scan = pos;
-            loop {
-                let cur_nl = match memrchr(b'\n', &bytes[..scan]) {
-                    None => return true,
-                    Some(nl) => nl,
-                };
-                let prev_start = memrchr(b'\n', &bytes[..cur_nl]).map(|i| i + 1).unwrap_or(0);
-                let prev = &bytes[prev_start..cur_nl];
+            let cur_nl = match memrchr(b'\n', &bytes[..pos]) {
+                None => return true, // no preceding line (buffer start)
+                Some(nl) => nl,
+            };
+            let prev_start = memrchr(b'\n', &bytes[..cur_nl]).map(|i| i + 1).unwrap_or(0);
+            let prev = &bytes[prev_start..cur_nl];
 
-                // Find first non-whitespace byte in prev.
-                let content_i = match prev.iter().position(|&b| b != b' ' && b != b'\t') {
-                    Some(i) => i,
-                    None => {
-                        scan = cur_nl;
-                        continue;
-                    } // blank line
-                };
-
-                match prev[content_i] {
-                    b'#' => {
-                        scan = cur_nl;
-                        continue;
-                    } // comment
-                    b'*' => {
-                        let stars = prev[content_i..].iter().take_while(|&&b| b == b'*').count();
-                        if stars >= 15 {
-                            let after = &prev[content_i + stars..];
-                            let ws_off = after.iter().position(|&b| b != b' ' && b != b'\t');
-                            match ws_off {
-                                Some(off) if off < after.len() => {
-                                    let rest = &after[off..];
-                                    if rest.len() >= 3
-                                        && rest[..3].eq_ignore_ascii_case(b"END")
-                                        && rest[3..].iter().all(|&b| b == b' ' || b == b'\t')
-                                    {
-                                        return false; // inlinetask END → element before → deny
-                                    }
-                                }
-                                _ => {} // only stars + whitespace → treat as headline? deny to be safe
+            // Emacs inspects the first character of the previous line without
+            // skipping leading whitespace.
+            match prev.first() {
+                Some(b'*') => {
+                    // Exclude inlinetask END lines (15+ `*` + whitespace + END):
+                    // those terminate an inlinetask, so an element precedes here.
+                    let stars = prev.iter().take_while(|&&b| b == b'*').count();
+                    if stars >= 15 {
+                        let after = &prev[stars..];
+                        if let Some(off) = after.iter().position(|&b| b != b' ' && b != b'\t') {
+                            let rest = &after[off..];
+                            if rest.len() >= 3
+                                && rest[..3].eq_ignore_ascii_case(b"END")
+                                && rest[3..].iter().all(|&b| b == b' ' || b == b'\t')
+                            {
+                                return false; // inlinetask END → deny
                             }
                         }
-                        return true; // real headline → allow
                     }
-                    _ => return false, // other content → deny
+                    true // real headline → allow
                 }
+                _ => false, // blank / comment / text → regular drawer
             }
         }
         _ => false,

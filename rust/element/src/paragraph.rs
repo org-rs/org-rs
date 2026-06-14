@@ -90,14 +90,18 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                     b'-' | b'+' => {
                         match bytes.get(i + 1) {
                             // Bullet followed by space / tab / EOL → list item
-                            Some(b' ' | b'\t') | None => break,
+                            Some(b' ' | b'\t' | b'\n') | None => break,
                             // Could be a horizontal rule if 5+ hyphens
                             _ if crate::markup::is_horizontal_rule(&line[i..line_len]) => break,
                             _ => {}
                         }
                     }
                     // Numbered list item
-                    _ if bytes[i].is_ascii_digit() && crate::list::starts_with_item(line) => break,
+                    _ if bytes[i].is_ascii_digit()
+                        && crate::list::starts_with_item(&line[..line_len]) =>
+                    {
+                        break
+                    }
                     // Fixed-width line or drawer start. Only these actually
                     // begin a new element; a line like `:one: text` is neither
                     // (text follows the closing colon), so it stays part of the
