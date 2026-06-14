@@ -188,3 +188,28 @@ fn src_block_adjacent_no_blank_line() {
     let count = get_type_count(input, SyntaxT::SrcBlock, ParseGranularity::Element);
     assert_eq!(count, 2, "Expected 2 src-blocks; Rust found {}", count);
 }
+
+/// Corpus discrepancy: `chapter-2-7.org` @16118.
+///
+/// A quote block whose entire body is a single blank line:
+///
+/// ```org
+/// #+BEGIN_QUOTE
+///
+/// #+END_QUOTE
+/// ```
+///
+/// Emacs parses the lone blank line as a (one-newline-wide) `paragraph`
+/// element inside the quote block.  org-rs produces an *empty* quote block
+/// with no child paragraph, so the paragraph count is 0 instead of 1.
+#[test]
+fn empty_quote_block_has_blank_line_paragraph() {
+    let input = "#+BEGIN_QUOTE\n\n#+END_QUOTE\n";
+    let count = get_type_count(input, SyntaxT::Paragraph, ParseGranularity::Element);
+    assert_eq!(
+        count, 1,
+        "the lone blank line inside the quote block must be parsed as 1 \
+         paragraph (Emacs behaviour), found {}",
+        count
+    );
+}

@@ -25,9 +25,9 @@ use crate::{
     cursor::Cursor,
     data::{
         Brackets, BumpVec, CitationData, EntityData, FootnoteReferenceData, InlineBabelCallData,
-        Interval, LinkData, LinkFlags, LinkFormat, LinkType, MacroData, NodeArena, NodeId,
-        RadioTargetData, ScriptFlags, ScriptKind, StatisticsCookieData, Syntax, SyntaxNode,
-        SyntaxT, TimestampData,
+        InlineSrcBlockData, Interval, LinkData, LinkFlags, LinkFormat, LinkType, MacroData,
+        NodeArena, NodeId, RadioTargetData, ScriptFlags, ScriptKind, StatisticsCookieData, Syntax,
+        SyntaxNode, SyntaxT, TimestampData,
     },
     drawer::REGEX_DRAWER,
     environment,
@@ -344,6 +344,14 @@ fn scan_plain_text_end(bytes: &[u8], link_types: &[&str], link_start_bytes: &[u8
             return i;
         }
         if matches!(b, b'_' | b'^') && i > 0 {
+            // Inline source block `src_LANG{body}` / `src_LANG[:headers]{body}`.
+            // If the underscore is the `_` in `src_`, backtrack past `src` so the
+            // object loop can dispatch on `s` for the inline-src-block parser,
+            // instead of consuming `src` as plain text and leaving `_` for the
+            // subscript parser.
+            if i >= 4 && bytes[i - 3] == b's' && bytes[i - 2] == b'r' && bytes[i - 1] == b'c' {
+                return i - 3;
+            }
             return i;
         }
         // A plain link must sit at a word boundary and start a known type.
@@ -542,7 +550,33 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
 
                         let new_mode = Parser::<Environment>::next_mode(mode, data_disc, true);
 
-                        let children = self.parse_elements(content_location, new_mode, list_sturct);
+                        let mut children =
+                            self.parse_elements(content_location, new_mode, list_sturct);
+                        // Emacs creates a paragraph for a blank-only region inside
+                        // quote / center / special blocks (the lone blank line between
+                        // `#+BEGIN_QUOTE` and `#+END_QUOTE` is a one-newline-wide
+                        // paragraph).  `parse_elements` skips blank lines at section
+                        // level, so when the content is blank and we are inside one
+                        // of these blocks, synthesise the expected paragraph.
+                        if children.is_empty()
+                            && matches!(
+                                data_disc,
+                                SyntaxT::QuoteBlock | SyntaxT::CenterBlock | SyntaxT::SpecialBlock
+                            )
+                        {
+                            let content = content_location;
+                            let content_bytes = &self.input.as_bytes()[content.start..content.end];
+                            if !content_bytes.is_empty()
+                                && content_bytes
+                                    .iter()
+                                    .all(|&b| b == b' ' || b == b'\t' || b == b'\n')
+                            {
+                                let para = self.paragraph_parser(
+                                    crate::affiliated::ElementSpan::new(content).build(),
+                                );
+                                children.push(para);
+                            }
+                        }
                         self.arena.set_children(element, children);
                     }
                 } else if let ParseGranularity::Object = &self.granularity {
@@ -1036,6 +1070,16 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                                 }
                                 c
                             }),
+                        // Inline source block: `src_<lang>{body}` or
+                        // `src_<lang>[:headers]{body}`.
+                        b's' => self
+                            .try_parse_inline_src_block(remaining, pos)
+                            .map(|(n, c)| {
+                                if restriction(SyntaxT::InlineSrcBlock) {
+                                    children.push(n);
+                                }
+                                c
+                            }),
                         // Plain-link start bytes come from the environment so
                         // the recognised types stay configurable.
                         _ if self.environment.link_start_bytes().contains(&bytes[0]) => {
@@ -1229,6 +1273,17 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                         // Outside compliance mode we stop here —
                         // backslash content inside a subscript is
                         // almost never intended.
+                    } else if (0x0300..=0x0D7F).contains(&(ch as u32)) {
+                        // Accept combining marks (Unicode categories Mn, Mc)
+                        // that are not captured by is_alphanumeric().
+                        // Emacs' [[:alnum:]] includes these as word constituents
+                        // in its syntax table, allowing e.g. the Bengali virama
+                        // U+09CD ্ to appear inside a bare subscript.  The range
+                        // U+0300–U+0D7F covers Combining Diacritical Marks and
+                        // all Brahmic Indic-script blocks.
+                        // Continue scanning without updating last_alnum so the
+                        // subscript MUST still end on a true alphanumeric char
+                        // (matching Emacs' regex).
                     } else {
                         break;
                     }
@@ -1744,7 +1799,11 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             .find(|&(_, c)| {
                 !matches!(
                     c,
-                    '.' | ',' | ':' | ';' | '!' | '?' | '\u{00AB}' | '\u{00BB}'
+                    '.' | ',' | ':' | ';' | '!' | '?' | '/' | ')' |
+                    '\u{00AB}' | '\u{00BB}' |
+                    // CJK full stops / commas that Emacs also excludes
+                    '\u{3001}' | '\u{3002}' |
+                    '\u{FF0C}' | '\u{FF0E}' | '\u{FF01}' | '\u{FF1F}'
                 )
             })
             .map_or(proto_len, |(i, c)| proto_len + i + c.len_utf8());
@@ -2070,6 +2129,105 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
         );
 
         Some((node, close + post_blank))
+    }
+
+    fn try_parse_inline_src_block(
+        &mut self,
+        text: &'a str,
+        start: usize,
+    ) -> Option<(NodeId, usize)> {
+        let bytes = text.as_bytes();
+
+        // Must start with "src_"
+        if !text.starts_with("src_") {
+            return None;
+        }
+
+        let mut i = 4; // past "src_"
+
+        // Language name: at least one ascii letter
+        if i >= bytes.len() || !bytes[i].is_ascii_alphabetic() {
+            return None;
+        }
+        i += 1;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+        {
+            i += 1;
+        }
+
+        let language = &text[4..i];
+
+        // Optional header arguments: [:headers]
+        let parameters = if bytes.get(i) == Some(&b'[') {
+            let open = i;
+            let mut depth = 1u32;
+            i += 1;
+            while i < bytes.len() && depth > 0 {
+                match bytes[i] {
+                    b'[' => depth += 1,
+                    b']' => depth -= 1,
+                    _ => {}
+                }
+                if depth > 0 {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return None;
+            }
+            i += 1;
+            Some(&text[open + 1..i - 1])
+        } else {
+            None
+        };
+
+        // Body: `{...}` with balanced braces
+        if i >= bytes.len() || bytes[i] != b'{' {
+            return None;
+        }
+        let body_start = i + 1;
+        let mut depth = 1u32;
+        i += 1;
+        while i < bytes.len() && depth > 0 {
+            match bytes[i] {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            if depth > 0 {
+                i += 1;
+            }
+        }
+        if depth != 0 {
+            return None;
+        }
+        let value = &text[body_start..i];
+        i += 1; // past '}'
+
+        let consumed = i;
+
+        // Absorb trailing whitespace as post-blank.
+        let post_blank = bytes[consumed..]
+            .iter()
+            .take_while(|&&b| b == b' ' || b == b'\t')
+            .count();
+
+        let node = self.arena.alloc(
+            SyntaxNode::new(
+                Syntax::InlineSrcBlock(self.bump.alloc(InlineSrcBlockData {
+                    language,
+                    parameters,
+                    value,
+                })),
+                (start, start + consumed + post_blank),
+                self.bump,
+            )
+            .post_blank(post_blank)
+            .build(),
+        );
+
+        Some((node, consumed + post_blank))
     }
 
     fn try_parse_statistics_cookie(

@@ -142,16 +142,15 @@ fn bold_triple_asterisk_bangla() {
     );
 }
 
-// ── Inline src block not implemented ──────────────────────────────
-// 2021-07-31-citations.org: `src_lang{...}` should be InlineSrcBlock.
-// Currently `_lang` parses as a bare subscript instead.
+// ── Inline src block ──────────────────────────────────────────────
+// 2021-07-31-citations.org: `src_lang{...}` must be parsed as InlineSrcBlock.
 #[test]
-fn inline_src_block_not_parsed() {
+fn inline_src_block() {
     let input = "call src_elisp{(message \"hi\")}\n";
     let count = get_type_count(input, SyntaxT::InlineSrcBlock, ParseGranularity::Object);
     assert_eq!(
-        count, 0,
-        "InlineSrcBlock is not implemented; count={}",
+        count, 1,
+        "expected 1 InlineSrcBlock for `src_elisp{{...}}`, found {}",
         count
     );
 }

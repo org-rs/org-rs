@@ -31,7 +31,12 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             affiliated,
             content_start,
         } = element_span;
-        let mut end = start;
+        // Start the line scan at content_start (past any collected affiliated
+        // keywords) so that `#+`-prefixed affiliated-keyword lines that were
+        // already consumed by collect_affiliated_keywords are NOT mistaken for
+        // element-start patterns.  The paragraph's outer span still covers
+        // from `start` so affiliated keywords are included in the node's range.
+        let mut end = content_start;
         let mut post_blank: usize = 0;
 
         // Advance line by line until we hit a blank line, an element
@@ -86,40 +91,35 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                     // Keyword / block / comment
                     //
                     // In strict compliance mode we are more permissive
-                    // about what stays inside a paragraph: only lines
-                    // that unambiguously START a new element
-                    // (`#+begin_*`, `#+keyword:`) cause a break.  An
-                    // orphaned `#+end_src` (after a source-block broken
-                    // by embedded headlines) is NOT a new element and
-                    // stays inside the paragraph, matching Emacs.
+                    // about what stays inside a paragraph:
+                    //
+                    // - `#+begin_*`               → break (block starts)
+                    // - `#+end_*`                 → stay (orphaned end
+                    //   line in a broken block)
+                    // - Anything else `#+...`     → break (let element
+                    //   parser collect affiliated
+                    //   keywords or create keyword
+                    //   elements)
                     //
                     // Outside compliance mode we break at every `#+` as
-                    // a sensible optimisation: a stray `#+end_src`
-                    // becomes its own paragraph, and its `_src` is never
-                    // interpreted as a subscript by the object parser.
+                    // a sensible optimisation.
                     b'#' => {
                         if i + 1 < bytes.len() && bytes[i + 1] == b'+' {
                             if self.environment.emacs_compliance() {
-                                // Only break for line starts that are
-                                // real elements: `#+begin_*` or
-                                // `#+KEYWORD:` (colon after
-                                // alphanumeric word).  Orphaned
-                                // `#+end_*` lines stay in the
-                                // paragraph, matching Emacs.
                                 let rest = &bytes[i + 2..line_len];
+                                // `#+begin_*` → break (always)
                                 if rest.len() > 4 && rest[..5].eq_ignore_ascii_case(b"begin") {
-                                    break; // #+begin_*
+                                    break;
                                 }
-                                // Check for `#+KEYWORD:value`
-                                let kw_len = rest.iter().position(|&b| {
-                                    !b.is_ascii_alphanumeric() && b != b'_' && b != b'-'
-                                });
-                                if let Some(colon_at) = kw_len {
-                                    if rest.get(colon_at) == Some(&b':') {
-                                        break; // #+keyword:
-                                    }
+                                // `#+end_*` → stay in paragraph (orphaned end line)
+                                if rest.len() > 2 && rest[..3].eq_ignore_ascii_case(b"end") {
+                                    // stay in paragraph
+                                } else {
+                                    // Everything else → break so the element
+                                    // parser can collect affiliated keywords
+                                    // or create keyword / block elements.
+                                    break;
                                 }
-                                // Otherwise (e.g. #+end_*) → stay in paragraph.
                             } else {
                                 break;
                             }

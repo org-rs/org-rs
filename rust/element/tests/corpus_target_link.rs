@@ -153,6 +153,37 @@ fn link_description_can_contain_balanced_brackets() {
     );
 }
 
+/// Corpus discrepancy: `chapter-appendix-f.org` @5208.
+///
+/// A bare (angle-less) plain link must not swallow a trailing ideographic
+/// full stop `。` (U+3002).  In `...org-8.0.html。` Emacs ends the link
+/// before the `。`, leaving it as plain text; org-rs greedily includes the
+/// `。` (and even the following space) in the link path.
+///
+/// Emacs strips trailing punctuation that is not a valid link path char;
+/// org-rs's plain-link scanner treats `。` as a path character.
+#[test]
+fn plain_link_excludes_trailing_ideographic_full_stop() {
+    let input = "見るhttps://orgmode.org/x。 後\n";
+    let bump = Bump::new();
+    let mut parser = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+    let (arena, root) = parser.parse_buffer();
+    let id = find_first_link(&arena, root).expect("expected a plain Link node");
+    let loc = arena[id].location;
+    let text = &input[loc.start..loc.end];
+    assert!(
+        !text.contains('。'),
+        "plain link must stop before the ideographic full stop '。', \
+         but link spans {:?}",
+        text
+    );
+    assert_eq!(
+        text, "https://orgmode.org/x",
+        "plain link should be exactly the URL, got {:?}",
+        text
+    );
+}
+
 fn find_first_target(arena: &NodeArena, id: NodeId) -> Option<NodeId> {
     if matches!(arena[id].data, Syntax::Target(_)) {
         return Some(id);
