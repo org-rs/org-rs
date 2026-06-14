@@ -126,3 +126,32 @@ fn link_type_with_brackets() {
         data.link_type()
     );
 }
+
+// ── Bold with triple-asterisk overlap ──────────────────────────────
+// writting_collection.org: `***হুমায়ুন...***` should be one Bold.
+// Rust's emphasis parser splits at `**` inside the content,
+// producing 3 Bold nodes instead of 1.
+#[test]
+fn bold_triple_asterisk_bangla() {
+    let input = "***হুমায়ুন অথবা সাহিত্য বিষয়ে একটা র‍্যান্ট***\n";
+    let bold_count = get_type_count(input, SyntaxT::Bold, ParseGranularity::Object);
+    assert_eq!(
+        bold_count, 1,
+        "Expected 1 Bold for ***...***; Rust found {}",
+        bold_count
+    );
+}
+
+// ── Inline src block not implemented ──────────────────────────────
+// 2021-07-31-citations.org: `src_lang{...}` should be InlineSrcBlock.
+// Currently `_lang` parses as a bare subscript instead.
+#[test]
+fn inline_src_block_not_parsed() {
+    let input = "call src_elisp{(message \"hi\")}\n";
+    let count = get_type_count(input, SyntaxT::InlineSrcBlock, ParseGranularity::Object);
+    assert_eq!(
+        count, 0,
+        "InlineSrcBlock is not implemented; count={}",
+        count
+    );
+}

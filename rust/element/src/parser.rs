@@ -496,8 +496,8 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 let line_end = memchr(b'\n', &self.input.as_bytes()[current_pos..span.end])
                     .map_or(span.end, |i| current_pos + i + 1);
                 if self.input.as_bytes()[current_pos..line_end]
-                    .trim_ascii()
-                    .is_empty()
+                    .iter()
+                    .all(|&b| b == b' ' || b == b'\t' || b == b'\n')
                 {
                     self.cursor.set(line_end);
                     continue;

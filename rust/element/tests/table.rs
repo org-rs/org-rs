@@ -20,6 +20,7 @@
 
 mod common;
 use common::*;
+use org_element::data::SyntaxT;
 
 #[test]
 fn simple_table() {
@@ -237,4 +238,24 @@ fn find_first(arena: &NodeArena, id: NodeId, target: SyntaxT) -> Option<NodeId> 
         }
     }
     None
+}
+
+// ── Citation in table cell ─────────────────────────────────────────
+// 2021-07-31-citations.org: `try_parse_citation` (parser.rs:944-949)
+// consumes `[cite/...]` bytes unconditionally.  When
+// `TableCell.can_contain(Citation)` returns false, the node is
+// dropped but bytes are already consumed — no PlainText fallback.
+//
+// Fix: gate behind `restriction(SyntaxT::Citation)` like StatisticsCookie.
+#[test]
+fn citation_bytes_consumed_in_table_cell() {
+    let input = "| [cite/t/f:@OrgCitations] |\n";
+    let cite_count = get_type_count(input, SyntaxT::Citation, ParseGranularity::Object);
+    let para_count = get_type_count(input, SyntaxT::Paragraph, ParseGranularity::Element);
+    assert!(
+        cite_count > 0 || para_count > 0,
+        "Citation bytes vanish in table cell: cite={}, para={}",
+        cite_count,
+        para_count
+    );
 }

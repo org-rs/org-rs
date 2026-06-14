@@ -140,3 +140,51 @@ fn src_block_language() {
         data.language
     );
 }
+
+// ── Headline-like pattern inside src-block ─────────────────────────
+// chapter-5-7.org, chapter-2-7.org, chapter-2-10.org:
+// `** ` at BOL inside `#+begin_src` terminates the block in both
+// Emacs and Rust (headline wins over section boundary).
+// Indented / escaped variants work correctly though.
+#[test]
+fn src_block_headline_bol_terminates() {
+    let input = "#+begin_src emacs-lisp\n\
+                  ** Agenda\n\
+                  (message \"hello\")\n\
+                  #+end_src\n";
+    let count = get_type_count(input, SyntaxT::SrcBlock, ParseGranularity::Element);
+    assert_eq!(
+        count, 0,
+        "** BOL terminates src-block in both Emacs and Rust (count={})",
+        count
+    );
+}
+
+#[test]
+fn src_block_headline_indented_ok() {
+    let input = "#+begin_src emacs-lisp\n  ** Agenda\n(message \"hello\")\n#+end_src\n";
+    let count = get_type_count(input, SyntaxT::SrcBlock, ParseGranularity::Element);
+    assert_eq!(count, 1, "Indented ** inside src-block (count={})", count);
+}
+
+#[test]
+fn src_block_headline_escaped_ok() {
+    let input = "#+begin_src emacs-lisp\n,** Agenda\n(message \"hello\")\n#+end_src\n";
+    let count = get_type_count(input, SyntaxT::SrcBlock, ParseGranularity::Element);
+    assert_eq!(count, 1, "Escaped ,** inside src-block (count={})", count);
+}
+
+// ── Adjacent src-blocks with no blank line ────────────────────────
+// Rust handles `#+end_src` followed immediately by `#+begin_src`,
+// matching Emacs behaviour (tested via oracle.el).
+#[test]
+fn src_block_adjacent_no_blank_line() {
+    let input = "#+begin_src org\n\
+                 ,* H\n  :PROPERTIES:\n  :END:\n\
+                 #+end_src\n\
+                 #+begin_src emacs-lisp\n\
+                 (message \"hi\")\n\
+                 #+end_src\n";
+    let count = get_type_count(input, SyntaxT::SrcBlock, ParseGranularity::Element);
+    assert_eq!(count, 2, "Expected 2 src-blocks; Rust found {}", count);
+}
