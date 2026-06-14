@@ -1,7 +1,7 @@
 use goof::Error;
 use lexpr::Value;
 use org_element::data::{NodeArena, NodeId, ScriptKind, Syntax, SyntaxT};
-use org_element::environment::DefaultEnvironment;
+use org_element::environment::ComplianceEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -834,20 +834,34 @@ fn process_file(
     };
 
     let mut cached = false;
-    let (orc_result, emacs) = timed_stage("emacs", display, index, total, stderr_lock, || {
-        // Cache hit: serve the stored oracle output and skip emacs entirely.
-        if let Some(ref entry) = cache_entry {
-            if let Ok(sexp) = std::fs::read_to_string(entry) {
-                cached = true;
-                return Ok(sexp);
-            }
-        }
-        let sexp = run_oracle(path)?;
-        if let Some(ref entry) = cache_entry {
-            let _ = std::fs::write(entry, &sexp);
-        }
-        Ok::<_, CorpusError>(sexp)
+    // Check cache first, outside timed_stage, so timed_stage times emacs correctly.
+    let cache_hit = cache_entry.as_ref().and_then(|e| {
+        let sexp = std::fs::read_to_string(e).ok()?;
+        let mut time_path = e.clone();
+        time_path.set_extension("time");
+        let time_ns = std::fs::read_to_string(&time_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        Some((sexp, time_ns))
     });
+    let (orc_result, emacs) = if let Some((sexp, time_ns)) = cache_hit {
+        cached = true;
+        (Ok(sexp), Duration::from_nanos(time_ns))
+    } else {
+        timed_stage("emacs", display, index, total, stderr_lock, || {
+            let start = Instant::now();
+            let sexp = run_oracle(path)?;
+            let elapsed = start.elapsed();
+            if let Some(ref entry) = cache_entry {
+                let _ = std::fs::write(entry, &sexp);
+                let mut time_path = entry.clone();
+                time_path.set_extension("time");
+                let _ = std::fs::write(&time_path, format!("{}", elapsed.as_nanos()));
+            }
+            Ok::<_, CorpusError>(sexp)
+        })
+    };
     let sexp = orc_result?;
 
     let (root, sexp_t) = timed_stage("sexp", display, index, total, stderr_lock, || {
@@ -872,7 +886,12 @@ fn process_file(
     let (discrepancies, rust, compare) = {
         let bump = bumpalo::Bump::new();
         let rust_start = Instant::now();
-        let mut parser = Parser::new(&input, ParseGranularity::Object, DefaultEnvironment, &bump);
+        let mut parser = Parser::new(
+            &input,
+            ParseGranularity::Object,
+            ComplianceEnvironment,
+            &bump,
+        );
         let (arena, root_id) = parser.parse_buffer();
         let rust = rust_start.elapsed();
 
@@ -931,7 +950,12 @@ fn bench_rust(input: &str) -> (Duration, usize) {
     // Warm up caches / allocator before measuring.
     {
         let bump = bumpalo::Bump::new();
-        let mut p = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+        let mut p = Parser::new(
+            input,
+            ParseGranularity::Object,
+            ComplianceEnvironment,
+            &bump,
+        );
         let _ = p.parse_buffer();
     }
 
@@ -942,7 +966,12 @@ fn bench_rust(input: &str) -> (Duration, usize) {
     while start.elapsed() < budget || iters < 16 {
         let bump = bumpalo::Bump::new();
         let t0 = Instant::now();
-        let mut p = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+        let mut p = Parser::new(
+            input,
+            ParseGranularity::Object,
+            ComplianceEnvironment,
+            &bump,
+        );
         let (_arena, _root) = p.parse_buffer();
         let dt = t0.elapsed();
         if dt < best {

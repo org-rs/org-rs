@@ -434,9 +434,9 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
         // When `#+end_src` is not found within the section limit, the
         // returned bounds extend to `limit` without closing the block.
         // This happens when a `**` headline inside the src-block content
-        // prematurely ends the section.  Emacs falls back to paragraph
-        // (or whatever element `#+begin_src` would naturally become) in
-        // this case, so delegate to `paragraph_parser`.
+        // prematurely ends the section.  In this case Emacs falls back to
+        // paragraph (or whatever element `#+begin_src` would naturally
+        // become), so delegate to `paragraph_parser`.
         if bounds.content.end >= limit {
             return self
                 .paragraph_parser(crate::affiliated::ElementSpan::new((start, limit)).build());

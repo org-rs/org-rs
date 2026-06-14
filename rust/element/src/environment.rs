@@ -24,6 +24,20 @@ pub trait Environment {
     fn tab_width(&self) -> u8 {
         8
     }
+
+    /// When `true`, the parser replicates Emacs `org-element` behaviour
+    /// exactly — including quirks org-rs would otherwise handle more
+    /// sensibly (e.g. treating `_src` in a stray `#+end_src` line as a
+    /// subscript). When `false` (the default), org-rs is free to diverge
+    /// from Emacs where a saner result is available.
+    ///
+    /// The corpus oracle comparison (`examples/corpus-check`) parses with
+    /// this enabled via [`ComplianceEnvironment`], so the corpus measures
+    /// strict Emacs compliance; library users get the saner default.
+    #[inline]
+    fn emacs_compliance(&self) -> bool {
+        false
+    }
 }
 
 /// Link types recognised by a default `-Q` Emacs session (`org-link-types`).
@@ -50,3 +64,16 @@ pub const ORG_DEFAULT_LINK_START_BYTES: &[u8] = b"efhimns";
 pub struct DefaultEnvironment;
 
 impl Environment for DefaultEnvironment {}
+
+/// Like [`DefaultEnvironment`], but with strict Emacs compliance enabled
+/// ([`Environment::emacs_compliance`] returns `true`). Used by the corpus
+/// oracle comparison so org-rs is measured against Emacs `org-element`
+/// behaviour exactly, quirks included.
+pub struct ComplianceEnvironment;
+
+impl Environment for ComplianceEnvironment {
+    #[inline]
+    fn emacs_compliance(&self) -> bool {
+        true
+    }
+}

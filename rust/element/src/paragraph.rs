@@ -68,9 +68,15 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             if end > start {
                 match bytes[i] {
                     b'*' => {
-                        // Headline at column 0: `*` followed by space or `*`
-                        if i == 0 && bytes.get(i + 1).is_some_and(|&b| b == b' ' || b == b'*') {
-                            break;
+                        // Headline at column 0: all consecutive `*` followed by a space
+                        if i == 0 {
+                            let mut j = i + 1;
+                            while bytes.get(j).is_some_and(|&b| b == b'*') {
+                                j += 1;
+                            }
+                            if bytes.get(j).is_some_and(|&b| b == b' ') {
+                                break;
+                            }
                         }
                         // List item at any column (starts_with_item handles indent logic)
                         if i > 0 && crate::list::starts_with_item(&line[..line_len]) {
@@ -78,9 +84,45 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                         }
                     }
                     // Keyword / block / comment
+                    //
+                    // In strict compliance mode we are more permissive
+                    // about what stays inside a paragraph: only lines
+                    // that unambiguously START a new element
+                    // (`#+begin_*`, `#+keyword:`) cause a break.  An
+                    // orphaned `#+end_src` (after a source-block broken
+                    // by embedded headlines) is NOT a new element and
+                    // stays inside the paragraph, matching Emacs.
+                    //
+                    // Outside compliance mode we break at every `#+` as
+                    // a sensible optimisation: a stray `#+end_src`
+                    // becomes its own paragraph, and its `_src` is never
+                    // interpreted as a subscript by the object parser.
                     b'#' => {
                         if i + 1 < bytes.len() && bytes[i + 1] == b'+' {
-                            break;
+                            if self.environment.emacs_compliance() {
+                                // Only break for line starts that are
+                                // real elements: `#+begin_*` or
+                                // `#+KEYWORD:` (colon after
+                                // alphanumeric word).  Orphaned
+                                // `#+end_*` lines stay in the
+                                // paragraph, matching Emacs.
+                                let rest = &bytes[i + 2..line_len];
+                                if rest.len() > 4 && rest[..5].eq_ignore_ascii_case(b"begin") {
+                                    break; // #+begin_*
+                                }
+                                // Check for `#+KEYWORD:value`
+                                let kw_len = rest.iter().position(|&b| {
+                                    !b.is_ascii_alphanumeric() && b != b'_' && b != b'-'
+                                });
+                                if let Some(colon_at) = kw_len {
+                                    if rest.get(colon_at) == Some(&b':') {
+                                        break; // #+keyword:
+                                    }
+                                }
+                                // Otherwise (e.g. #+end_*) → stay in paragraph.
+                            } else {
+                                break;
+                            }
                         }
                         if bytes.get(i + 1).is_none_or(|&b| b == b' ') {
                             break;

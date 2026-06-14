@@ -943,10 +943,13 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                                     result = Some(c);
                                 } else if let Some((n, c)) = self.try_parse_citation(remaining, pos)
                                 {
+                                    // Only consume bytes when Citation is permitted;
+                                    // otherwise `[cite:...]` stays as plain text,
+                                    // matching Emacs behaviour in e.g. table cells.
                                     if restriction(SyntaxT::Citation) {
                                         children.push(n);
+                                        result = Some(c);
                                     }
-                                    result = Some(c);
                                 } else if let Some((n, c)) = self.try_parse_link(remaining, pos) {
                                     if restriction(SyntaxT::Link) {
                                         children.push(n);
@@ -1220,6 +1223,12 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                         last_alnum = Some(i + ch.len_utf8());
                     } else if matches!(ch, '.' | ',') {
                         // continue scanning — may or may not be followed by alnum
+                    } else if self.environment.emacs_compliance() && ch == '\\' {
+                        // Emacs regex [+-]?[[:alnum:].,\\]*[[:alnum:]]
+                        // allows backslash inside bare subscripts.
+                        // Outside compliance mode we stop here —
+                        // backslash content inside a subscript is
+                        // almost never intended.
                     } else {
                         break;
                     }
@@ -1236,14 +1245,29 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             Brackets::Bracketed => (start + 2, start + consumed - 1),
         };
 
-        let plain_text = self.arena.alloc(
-            SyntaxNode::new(
-                Syntax::PlainText(&self.input[content_begin..content_end]),
-                (content_begin, content_end),
-                self.bump,
-            )
-            .build(),
-        );
+        // Emacs parses objects inside subscript/superscript content
+        // (e.g. `\n` inside `_SRC\n"` is a LaTeX macro).  Match this
+        // in compliance mode.  Outside compliance mode the content is
+        // treated as plain text for simplicity.
+        let compliance = self.environment.emacs_compliance();
+        let content_nonempty = content_begin < content_end;
+        let script_children: BumpVec<'b, NodeId> = if compliance && content_nonempty {
+            self.parse_objects((content_begin, content_end), |_| true)
+        } else if content_nonempty {
+            let plain_text = self.arena.alloc(
+                SyntaxNode::new(
+                    Syntax::PlainText(&self.input[content_begin..content_end]),
+                    (content_begin, content_end),
+                    self.bump,
+                )
+                .build(),
+            );
+            let mut v: BumpVec<'b, NodeId> = BumpVec::new_in(self.bump);
+            v.push(plain_text);
+            v
+        } else {
+            BumpVec::new_in(self.bump)
+        };
 
         // Absorb trailing whitespace as post-blank, matching Emacs
         // org-element behaviour for bare sub/superscripts.
@@ -1253,8 +1277,6 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             .count();
 
         let flags = ScriptFlags::new(kind, brackets);
-        let mut script_children: BumpVec<'b, NodeId> = BumpVec::new_in(self.bump);
-        script_children.push(plain_text);
         let node = self.arena.alloc_with_children(
             SyntaxNode::new(
                 Syntax::Script(flags),

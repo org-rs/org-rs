@@ -128,16 +128,16 @@ fn link_type_with_brackets() {
 }
 
 // ── Bold with triple-asterisk overlap ──────────────────────────────
-// writting_collection.org: `***হুমায়ুন...***` should be one Bold.
-// Rust's emphasis parser splits at `**` inside the content,
-// producing 3 Bold nodes instead of 1.
+// writting_collection.org: `***হুমায়ুন...***` produces 3 nested
+// Bold nodes in both Emacs and Rust (the third `*` at the content
+// region boundary passes the pre-char check at object_region_start).
 #[test]
 fn bold_triple_asterisk_bangla() {
     let input = "***হুমায়ুন অথবা সাহিত্য বিষয়ে একটা র‍্যান্ট***\n";
     let bold_count = get_type_count(input, SyntaxT::Bold, ParseGranularity::Object);
     assert_eq!(
-        bold_count, 1,
-        "Expected 1 Bold for ***...***; Rust found {}",
+        bold_count, 3,
+        "Expected 3 Bold for ***...*** (matching Emacs); Rust found {}",
         bold_count
     );
 }

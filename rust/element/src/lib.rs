@@ -62,7 +62,7 @@ pub mod prelude {
     pub use crate::data::{
         Interval, NodeArena, Nodes, Syntax, SyntaxNode, SyntaxNodeBuilder, SyntaxT,
     };
-    pub use crate::environment::{DefaultEnvironment, Environment};
+    pub use crate::environment::{ComplianceEnvironment, DefaultEnvironment, Environment};
     pub use crate::headline::{
         HeadlineData, HeadlineFlags, InlineTaskData, NodePropertyData, Tag, TodoKeyword,
     };

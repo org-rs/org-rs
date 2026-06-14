@@ -1047,7 +1047,9 @@ impl SyntaxT {
             //             subscript superscript target timestamp underline verbatim)
             TableCell => matches!(
                 that,
-                Bold | Code
+                Bold | Citation
+                    | CitationReference
+                    | Code
                     | Entity
                     | ExportSnippet
                     | FootnoteReference
