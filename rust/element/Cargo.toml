@@ -6,6 +6,12 @@ edition = "2018"
 license = "GPL-3.0-or-later"
 
 
+[features]
+# Parse-tree query helpers (`org_element::testutils`). Enabled automatically
+# for the integration test suite via the self dev-dependency below; not
+# compiled in normal library builds.
+testutils = []
+
 [dependencies]
 memchr = "2.0"
 regex = "1"
@@ -16,6 +22,8 @@ bumpalo = { version = "3", features = ["collections"] }
 criterion = "0.5"
 lexpr = "0.2"
 goof = "0.3"
+# Enable the `testutils` feature when building tests/benches/examples.
+org_element = { path = ".", features = ["testutils"] }
 
 [lib]
 name = "org_element"

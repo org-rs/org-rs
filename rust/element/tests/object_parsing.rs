@@ -1,6 +1,5 @@
-mod common;
-use common::*;
 use org_element::data::LinkType;
+use org_element::testutils::*;
 
 #[test]
 fn basic_markup() {

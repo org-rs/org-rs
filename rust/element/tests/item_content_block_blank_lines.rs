@@ -29,12 +29,11 @@
 //!
 //! Corpus origin: emacs_china_org_manual.org @270771 (the `可索引的变量值`
 //! list item, whose `#+BEGIN_SRC org` body contains a `\n\n` blank pair).
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::SyntaxT;
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 /// A single list item whose source block contains two consecutive blank
 /// lines, followed by a second paragraph and a second source block.  All of

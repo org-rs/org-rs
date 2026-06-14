@@ -25,12 +25,11 @@
 //!   instead of one whose `:begin` includes the `#+RESULTS:` line.
 //!
 //! Corpus origin: emacs_china_elisp.org @323688.
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::SyntaxT;
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 /// `  #+RESULTS:` has leading whitespace before `#+`.
 /// Emacs: one FixedWidth element with `:begin` at the `#+RESULTS:` line.

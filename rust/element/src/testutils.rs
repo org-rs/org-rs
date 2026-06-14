@@ -13,12 +13,22 @@
 //    You should have received a copy of the GNU General Public License
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
-#![allow(unused_imports)]
-pub use bumpalo::Bump;
-pub use org_element::data::{NodeArena, NodeId, Syntax, SyntaxT};
-pub use org_element::environment::DefaultEnvironment;
-pub use org_element::parser::{ParseGranularity, Parser};
+//! Convenience helpers for querying parse trees.
+//!
+//! These utilities are primarily used by the integration test suite, but are
+//! also useful for examples and ad-hoc tree inspection. They are re-exported,
+//! together with the types they need, so a single glob import is enough:
+//!
+//! ```rust,ignore
+//! use org_element::testutils::*;
+//! ```
 
+pub use crate::data::{NodeArena, NodeId, Syntax, SyntaxT};
+pub use crate::environment::DefaultEnvironment;
+pub use crate::parser::{ParseGranularity, Parser};
+pub use bumpalo::Bump;
+
+/// Recursively counts the nodes of type `typ` in the subtree rooted at `id`.
 pub fn count_type(arena: &NodeArena, id: NodeId, typ: SyntaxT) -> usize {
     let mut count = 0;
     if SyntaxT::from(&arena[id].data) == typ {
@@ -30,6 +40,7 @@ pub fn count_type(arena: &NodeArena, id: NodeId, typ: SyntaxT) -> usize {
     count
 }
 
+/// Parses `input` at the given `granularity` and counts the nodes of type `typ`.
 pub fn get_type_count(input: &str, typ: SyntaxT, granularity: ParseGranularity) -> usize {
     let bump = Bump::new();
     let mut parser = Parser::new(input, granularity, DefaultEnvironment, &bump);

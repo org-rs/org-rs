@@ -1,5 +1,4 @@
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 /// `text \\` at end of a line is an Org line break; the paragraph
 /// continues on the next line. From the Yantar92 corpus (LOGBOOK entries

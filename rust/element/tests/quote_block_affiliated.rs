@@ -22,12 +22,11 @@
 //! QuoteBlock, producing a `quote_block/quote_block` tree instead of
 //! the correct `quote_block/paragraph`.
 
-mod common;
 use bumpalo::Bump;
-use common::*;
-use org_element::data::{Syntax, SyntaxT};
+use org_element::data::SyntaxT;
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 #[test]
 fn quote_block_with_affiliated_has_no_nested_block() {

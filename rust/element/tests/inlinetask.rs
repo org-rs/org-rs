@@ -1,5 +1,4 @@
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 #[test]
 fn fifteen_stars_is_not_headline() {

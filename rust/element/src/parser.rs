@@ -1235,7 +1235,8 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
         start: usize,
         kind: ScriptKind,
     ) -> Option<(NodeId, usize)> {
-        // FIXME: This looks hella sus
+        // Subscript/superscript requires a non-whitespace character
+        // before the marker. This matches Emacs' behavior.
         let _ = start
             .checked_sub(1)
             .and_then(|i| self.input.as_bytes().get(i))

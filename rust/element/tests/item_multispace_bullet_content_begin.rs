@@ -32,12 +32,11 @@
 //! Corpus origin: alphapapa_org_super_agenda.org — the table-of-contents and
 //! example lists use `-  [[...]]` (dash followed by two spaces) throughout,
 //! producing 132 paragraph discrepancies all from this single cause.
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::{Syntax, SyntaxT};
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 /// Locate the first `Item`'s first child `Paragraph` and return its
 /// `(start, end)` byte location.

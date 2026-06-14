@@ -1085,7 +1085,7 @@ impl<'a, 'b> core::fmt::Debug for StringOrObject<'a, 'b> {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             StringOrObject::Raw(raw) => write!(f, "Raw: {:?}", raw),
-            StringOrObject::Parsed(_p) => unimplemented!(),
+            StringOrObject::Parsed(p) => write!(f, "Parsed({:?})", p),
         }
     }
 }
@@ -1098,7 +1098,12 @@ impl<'a, 'b> PartialEq for StringOrObject<'a, 'b> {
                 StringOrObject::Parsed(..) => false,
                 StringOrObject::Raw(rhs) => raw.eq(rhs),
             },
-            StringOrObject::Parsed(_p) => unimplemented!(),
+            StringOrObject::Parsed(a) => match other {
+                StringOrObject::Parsed(b) => {
+                    std::ptr::eq(*a as *const SyntaxNode, *b as *const SyntaxNode)
+                }
+                StringOrObject::Raw(..) => false,
+            },
         }
     }
 }

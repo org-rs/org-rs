@@ -18,8 +18,7 @@
 //! This module contains tests for unimplemented or incomplete features
 //! based on the Emacs test-org-element.el test suite.
 
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 #[test]
 fn block_types() {

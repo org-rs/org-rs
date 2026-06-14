@@ -1,5 +1,4 @@
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 #[test]
 fn keyword() {

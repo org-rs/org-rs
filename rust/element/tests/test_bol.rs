@@ -1,5 +1,4 @@
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 // ── ** at BOL inside #+begin_src: should NOT form a src-block ─────
 // When `** ` appears at BOL inside a src-block, the section boundary

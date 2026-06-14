@@ -25,12 +25,11 @@
 //! When a list item has a smaller string-width indent than the list's first
 //! item, Emacs' `org-list-struct` terminates the current list.  Rust currently
 //! keeps scanning, folding the lower-indent item into the same structure.
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::SyntaxT;
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 /// `   \t *` has string-width indent 12; `       *` has indent 7.
 /// Because 7 < 12, Emacs ends the first list and starts a second one.

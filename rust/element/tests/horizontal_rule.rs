@@ -1,5 +1,4 @@
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 #[test]
 fn horizontal_rule_basic_and_with_spaces() {

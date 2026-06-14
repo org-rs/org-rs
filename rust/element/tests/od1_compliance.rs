@@ -18,15 +18,13 @@
 //! This module contains tests for unimplemented or incomplete features
 //! based on the Emacs test-org-element.el test suite.
 
+use bumpalo::Bump;
+use org_element::data::{NodeId, Syntax, SyntaxT};
+use org_element::environment::DefaultEnvironment;
+use org_element::parser::{ParseGranularity, Parser};
 /// Tests verifying coverage of the 21 Orgdown Level 1 (OD-1) syntax elements.
 /// Reference: https://gitlab.com/publicvoit/orgdown/-/blob/master/doc/Orgdown1-Syntax-Examples.org
-mod common;
-use bumpalo::Bump;
-use common::*;
-use org_element::data::{NodeArena, NodeId, Syntax, SyntaxT};
-use org_element::environment::DefaultEnvironment;
-use org_element::list::ListKind;
-use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 #[test]
 fn two_paragraphs_blank_line() {

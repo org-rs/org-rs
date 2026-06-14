@@ -28,12 +28,11 @@
 //!   3. `[[url] ]` (space before closing `]]`) incorrectly parsed as a link —
 //!      Emacs does not treat this as a valid bracket link.
 //!   4. `[[#custom-id][description]]` links — not parsed at all.
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::{LinkType, NodeArena, NodeId, Syntax, SyntaxT};
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 fn find_first_link<'a>(arena: &NodeArena<'_, 'a>, id: NodeId) -> Option<NodeId> {
     if matches!(arena[id].data, Syntax::Link(_)) {

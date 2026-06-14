@@ -27,7 +27,6 @@
 //! Emacs reference (`{{{kbd(C-c C-c)}}}`):
 //!   key="kbd" args=("C-c C-c") begin=7 value="{{{kbd(C-c C-c)}}}"
 
-mod common;
 use bumpalo::Bump;
 use org_element::data::{NodeArena, NodeId, Syntax};
 use org_element::environment::DefaultEnvironment;

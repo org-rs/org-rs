@@ -29,12 +29,11 @@
 //! paragraph there.
 //!
 //! Corpus origin: emacs_china_elisp.org @125432.
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::{NodeArena, NodeId, Syntax, SyntaxT};
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 /// `#+RESULTS:\n:RESULTS:\ncontent\n:END:\n`
 /// Emacs: one Drawer with one Paragraph child (`content`).

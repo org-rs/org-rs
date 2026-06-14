@@ -12,10 +12,9 @@
 //! (matching `call_` prefix, function name, `(`, arguments, `)`).
 //! The data type `InlineBabelCallData` already exists.
 
-mod common;
-use common::*;
 use org_element::data::SyntaxT;
 use org_element::parser::ParseGranularity;
+use org_element::testutils::*;
 
 #[test]
 fn inline_babel_call_is_not_parsed() {

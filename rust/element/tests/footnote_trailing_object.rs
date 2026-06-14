@@ -29,12 +29,11 @@
 //!
 //! Corpus origin: emacs_china_org_manual.org @297006 (footnote `[fn:65]`,
 //! preceded by `[fn:64]` whose paragraph ends with a `[[...][...]]` link).
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::{Syntax, SyntaxT};
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 /// A footnote definition whose paragraph ends with a link must keep the
 /// trailing newline as a `PlainText` object, exactly as Emacs does.

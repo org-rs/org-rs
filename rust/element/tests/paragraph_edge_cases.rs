@@ -1,8 +1,7 @@
 //! Tests documenting known corpus discrepancies between org-rs and Emacs.
 //! See `rust/element/examples/corpus-check.rs` for the full oracle comparison.
 
-mod common;
-use common::*;
+use org_element::testutils::*;
 
 // ── Form feed (\x0c) ─────────────────────────────────────────────
 // Emacs' `org-element--blank-p` uses `[ \t]*$` for blank-line detection.

@@ -18,12 +18,11 @@
 //! This module contains tests for unimplemented or incomplete features
 //! based on the Emacs test-org-element.el test suite.
 
-mod common;
 use bumpalo::Bump;
-use common::*;
 use org_element::data::{NodeArena, NodeId, Syntax, SyntaxT};
 use org_element::environment::DefaultEnvironment;
 use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 fn plain_text_starts(input: &str) -> Vec<usize> {
     let bump = Bump::new();

@@ -36,6 +36,8 @@ pub mod markup;
 pub mod paragraph;
 pub mod planning;
 pub mod table;
+#[cfg(feature = "testutils")]
+pub mod testutils;
 
 /// Everything a user of this library is likely to need, in one place.
 ///

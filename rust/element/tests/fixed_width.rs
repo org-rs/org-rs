@@ -1,6 +1,5 @@
-mod common;
-use common::*;
 use org_element::markup::strip_fixed_width_colons;
+use org_element::testutils::*;
 
 #[test]
 fn basic() {

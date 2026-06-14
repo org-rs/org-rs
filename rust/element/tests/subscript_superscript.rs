@@ -18,6 +18,10 @@
 //! This module contains tests for unimplemented or incomplete features
 //! based on the Emacs test-org-element.el test suite.
 
+use bumpalo::Bump;
+use org_element::data::{NodeArena, NodeId, ScriptKind, Syntax, SyntaxT};
+use org_element::environment::DefaultEnvironment;
+use org_element::parser::{ParseGranularity, Parser};
 /// Subscript (`text_{sub}` / `text_word`) and superscript (`text^{sup}`)
 /// objects are defined in `SyntaxT` but never emitted by the parser.
 ///
@@ -30,12 +34,7 @@
 /// - braced subscript: `H_{2}O` → subscript `2`
 /// - bare superscript: `E=mc^2` → superscript `2`
 /// - braced superscript: `x^{n+1}` → superscript `n+1`
-mod common;
-use bumpalo::Bump;
-use common::*;
-use org_element::data::{NodeArena, NodeId, ScriptKind, Syntax, SyntaxT};
-use org_element::environment::DefaultEnvironment;
-use org_element::parser::{ParseGranularity, Parser};
+use org_element::testutils::*;
 
 fn find_script(arena: &org_element::data::NodeArena, id: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
