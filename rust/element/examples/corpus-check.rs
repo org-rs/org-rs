@@ -992,9 +992,9 @@ fn bench_rust_par(input: &str) -> (Duration, usize) {
 
     // Warm up.
     {
-        let (arena, _root) =
+        let forest =
             org_element::parse_parallel(input, ParseGranularity::Object, &ComplianceEnvironment);
-        drop(arena);
+        drop(forest);
     }
 
     let budget = Duration::from_millis(250);
@@ -1003,7 +1003,7 @@ fn bench_rust_par(input: &str) -> (Duration, usize) {
     let mut iters = 0usize;
     while start.elapsed() < budget || iters < 16 {
         let t0 = Instant::now();
-        let (_arena, _root) =
+        let _forest =
             org_element::parse_parallel(input, ParseGranularity::Object, &ComplianceEnvironment);
         let dt = t0.elapsed();
         if dt < best {
@@ -1062,6 +1062,12 @@ fn fmt_ms(d: Duration) -> String {
 }
 
 /// Run benchmark mode over `org_files`, printing a comparison table.
+#[cfg(debug_assertions)]
+fn run_benchmark(_org_files: &[PathBuf], _use_emacs: bool, _parallel: bool) {
+    compile_error!("benchmark mode requires --release (debug symbols make results meaningless)");
+}
+
+#[cfg(not(debug_assertions))]
 fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool) {
     let n = org_files.len();
     if n == 0 {

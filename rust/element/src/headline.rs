@@ -208,7 +208,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
     /// title text, and tags.  The headline node spans from the `*` line
     /// to the next headline at the same or higher level, or buffer end.
     #[inline]
-    pub fn headline_parser(&mut self) -> NodeId {
+    pub fn headline_parser(&mut self, limit: usize) -> NodeId {
         let begin = {
             self.cursor.goto_line_begin();
             self.cursor.pos()
@@ -280,7 +280,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
         // Find end of headline subtree: next headline at same or higher
         // level, or end of buffer.
         let content_start = (line_end + 1).min(self.input.len());
-        let end = find_headline_end(self.input, content_start, level);
+        let end = find_headline_end(self.input, content_start, level, limit);
 
         // 15+ stars are inline tasks, not headlines.
         if level >= 15 {
@@ -428,24 +428,28 @@ fn inlinetask_end_after(input: &str, pos: usize) -> Option<usize> {
     }
 }
 
-fn find_headline_end(input: &str, from: usize, level: usize) -> usize {
+fn find_headline_end(input: &str, from: usize, level: usize, limit: usize) -> usize {
     let bytes = input.as_bytes();
+
+    if from >= limit {
+        return limit;
+    }
 
     // `from` is always content_start = line_end + 1, so bytes[from-1] == b'\n'.
     // Check if `from` itself opens a sibling/parent headline.
     if let Some(&b'*') = bytes.get(from) {
-        let stars = bytes[from..].iter().take_while(|&&b| b == b'*').count();
+        let stars = bytes[from..limit].iter().take_while(|&&b| b == b'*').count();
         if stars <= level
             && bytes
                 .get(from + stars)
                 .is_some_and(|&b| b == b' ' || b == b'\t')
         {
-            return from;
+            return from.min(limit);
         }
     }
 
     // Jump directly to every "\n*" candidate using SIMD search.
-    for offset in memmem::find_iter(&bytes[from..], b"\n*") {
+    for offset in memmem::find_iter(&bytes[from..limit], b"\n*") {
         let line_start = from + offset + 1;
         let stars = bytes[line_start..]
             .iter()
@@ -456,11 +460,11 @@ fn find_headline_end(input: &str, from: usize, level: usize) -> usize {
                 .get(line_start + stars)
                 .is_some_and(|&b| b == b' ' || b == b'\t')
         {
-            return line_start;
+            return line_start.min(limit);
         }
     }
 
-    input.len()
+    limit
 }
 
 fn is_valid_tag_char(c: char) -> bool {

@@ -631,7 +631,7 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             if self.cursor.on_headline()
                 && !(matches!(mode, Section | FirstSection) && self.cursor.on_inline_task())
             {
-                return self.headline_parser();
+                return self.headline_parser(limit);
             }
 
             if mode == Section || mode == FirstSection {
@@ -2858,43 +2858,34 @@ pub(crate) mod par {
 
     use super::{collect_radio_targets, ParseGranularity, Parser, ParserMode};
     use crate::cursor::Cursor;
-    use crate::data::{BumpVec, ChunkArena, Interval, NodeId, Syntax, SyntaxNode};
+    use crate::data::{BumpVec, ChunkArena, Forest, Interval, NodeId, Syntax, SyntaxNode};
     use crate::environment;
 
-    /// Per-thread parse result.
+    /// Thread-safe wrapper around a per-thread parse result.
     ///
-    /// # Safety (of the `Send` impl below)
+    /// # Safety
     ///
-    /// Each `ChunkOutput` stays on its producing thread until collected.
-    /// The `SyntaxNode` values use `'a` for both lifetimes (input + bump),
-    /// and the actual `bumpalo::Bump` travels alongside the nodes, so the
-    /// bump data stays valid even though the type-level lifetime says `'a`.
-    struct ChunkOutput<'a> {
-        nodes: Vec<SyntaxNode<'a, 'a>>,
-        top_elements: Vec<NodeId>,
-        /// Boxed bump so that `BumpVec` references (which store a pointer to
-        /// the bump control block) remain valid even when `ChunkOutput` is
-        /// moved (Vec reallocation, mem::take, etc.).
-        bump: Box<bumpalo::Bump>,
-    }
+    /// Each `SendChunk` is created and consumed on a single thread.
+    /// `ChunkArena` is not automatically `Send` because `SyntaxNode`
+    /// contains `BumpVec` (which stores `NonNull` pointers), but the
+    /// arena is never accessed concurrently – it is assembled on one
+    /// worker and moved to the collecting thread.
+    struct SendChunk<'a>(ChunkArena<'a, 'a>, Vec<NodeId>);
 
-    // SAFETY: every `ChunkOutput` is created and consumed on a single thread.
-    // BumpVec references inside the nodes point into `self.bump`, which moves
-    // together with the nodes, so no concurrent access occurs.
-    unsafe impl<'a> Send for ChunkOutput<'a> {}
+    // SAFETY: per comment above.
+    unsafe impl<'a> Send for SendChunk<'a> {}
 
-    /// Find all level-1 headline start positions in `input`.
-    ///
-    /// Looks for a line starting with exactly one `*` followed by a space or
-    /// tab.  False positives inside code/example blocks are accepted for now.
+    /// Find all headline start positions (any level) in `input`.
     #[inline]
-    fn find_level1_headlines(input: &str) -> Vec<usize> {
+    fn find_all_headline_starts(input: &str) -> Vec<usize> {
         let bytes = input.as_bytes();
         let mut positions = Vec::new();
 
         if bytes.first() == Some(&b'*') {
             let stars = bytes.iter().take_while(|&&b| b == b'*').count();
-            if stars == 1 && bytes.get(1).is_some_and(|&b| b == b' ' || b == b'\t') {
+            if (1..=8).contains(&stars)
+                && bytes.get(stars).is_some_and(|&b| b == b' ' || b == b'\t')
+            {
                 positions.push(0);
             }
         }
@@ -2903,7 +2894,9 @@ pub(crate) mod par {
             let pos = offset + 1;
             let tail = &bytes[pos..];
             let stars = tail.iter().take_while(|&&b| b == b'*').count();
-            if stars == 1 && tail.get(1).is_some_and(|&b| b == b' ' || b == b'\t') {
+            if (1..=8).contains(&stars)
+                && tail.get(stars).is_some_and(|&b| b == b' ' || b == b'\t')
+            {
                 positions.push(pos);
             }
         }
@@ -2911,18 +2904,69 @@ pub(crate) mod par {
         positions
     }
 
-    /// Parse a single input span, returning its nodes and the top-level
-    /// element [`NodeId`]s.
-    fn parse_chunk<'a, E: environment::Environment + Clone>(
+    /// Greedily group headline positions into byte-balanced spans.
+    ///
+    /// Produces `N ≈ cores × 3` groups (minimum 4).  Each group spans one
+    /// or more consecutive headlines whose combined byte size is roughly
+    /// `total_bytes / N`.  The preamble (text before the first headline)
+    /// gets its own span; each remaining span starts at a headline boundary.
+    fn balance_spans(input: &str, starts: &[usize]) -> Vec<(usize, usize)> {
+        let num_cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let target_count = (num_cores * 3).max(4);
+        let total = input.len();
+        let target_bytes = (total / target_count).max(1);
+
+        if starts.is_empty() {
+            return vec![(0, total)];
+        }
+
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+
+        // Preamble (text before the first headline).
+        if starts[0] > 0 {
+            spans.push((0, starts[0]));
+        }
+
+        // Greedy group: include as many consecutive headline-spans as fit
+        // within `target_bytes` per group.  A group always covers a
+        // contiguous region from its first headline's start to wherever the
+        // next group would begin (which is the first headline not included).
+        let mut i = 0;
+        while i < starts.len() {
+            let group_start = starts[i];
+            // Advance j while the span from group_start to starts[j] stays
+            // within target_bytes.
+            let mut j = i + 1;
+            while j < starts.len() && (starts[j] - group_start) < target_bytes {
+                j += 1;
+            }
+            let group_end = if j < starts.len() {
+                starts[j]
+            } else {
+                total
+            };
+            spans.push((group_start, group_end));
+            i = j;
+        }
+
+        spans
+    }
+
+    /// Parse one chunk, returning its arena and top-level element ids.
+    ///
+    /// The parser is bounded by `span.end` so that `find_headline_end` (and
+    /// therefore headline content boundaries) never extend past the chunk.
+    fn parse_chunk_with_id<'a, E: environment::Environment + Clone>(
         input: &'a str,
+        chunk_id: u32,
         span: (usize, usize),
         granularity: ParseGranularity,
         environment: &E,
         tab_width: u8,
         radio_targets: Vec<&'a str>,
-    ) -> ChunkOutput<'a> {
-        // Box the bump immediately so BumpVec references (which point into
-        // the bump control block) survive Vec reallocations of ChunkOutput.
+    ) -> SendChunk<'a> {
         let bump: Box<bumpalo::Bump> = Box::new(bumpalo::Bump::new());
         let (arena, top_elements) = {
             let mut parser = Parser {
@@ -2930,7 +2974,7 @@ pub(crate) mod par {
                 input,
                 granularity,
                 environment: environment.clone(),
-                arena: ChunkArena::new(),
+                arena: ChunkArena::with_id(chunk_id, span.0),
                 bump: &*bump,
                 object_region_start: 0,
                 tab_width,
@@ -2943,135 +2987,144 @@ pub(crate) mod par {
             (arena, top)
         };
 
-        // SAFETY: `arena` was created with `&*bump` (lifetime `'_`). The
-        // nodes' BumpVecs point into the heap-allocated bump, so transmuting
-        // the arena lifetime to `'a` is sound as long as `bump` outlives the
-        // nodes (which it does — both are returned in `ChunkOutput`).
-        let arena: ChunkArena<'a, 'a> = unsafe { std::mem::transmute(arena) };
+        // SAFETY: arena was created with &*bump (lifetime '_). Transmuting
+        // to 'a is sound because bump is boxed and stored alongside the arena.
+        let mut arena: ChunkArena<'a, 'a> = unsafe { std::mem::transmute(arena) };
+        arena._bumps.push(bump);
 
-        ChunkOutput {
-            nodes: arena.nodes,
-            top_elements,
-            bump,
-        }
+        SendChunk(arena, top_elements)
     }
 
-    /// Merge per-thread parse results into a single forest chunk.
-    ///
-    /// Each chunk's [`NodeId`] references are rebased by adding the offset
-    /// of that chunk's sub-arena within the merged node vector.  Per-thread
-    /// bumps as well as the root's children bump are kept alive so all
-    /// `BumpVec` references remain valid.
-    fn merge_chunks<'a>(
-        chunks: Vec<ChunkOutput<'a>>,
-        input_len: usize,
-    ) -> (ChunkArena<'a, 'a>, NodeId) {
-        let mut merged: Vec<SyntaxNode<'a, 'a>> = Vec::new();
-        let mut global_children: Vec<NodeId> = Vec::new();
-        let mut bumps: Vec<Box<bumpalo::Bump>> = Vec::with_capacity(chunks.len() + 1);
+    /// Spine pass: create the root chunk and link parent/child relationships
+    /// across data chunks so that the forest structurally matches a serial
+    /// parse.  Each data chunk's headline-level top elements are re-parented
+    /// under the correct ancestor via a simple headline-level stack.
+    fn spine_pass<'a>(
+        input: &'a str,
+        data_results: Vec<(ChunkArena<'a, 'a>, Vec<NodeId>)>,
+    ) -> Forest<'a, 'a> {
+        // Root chunk (id = 0).
+        let root_bump: Box<bumpalo::Bump> = Box::new(bumpalo::Bump::new());
+        let mut root_arena = ChunkArena::with_id(0, 0);
+        root_arena._bumps.push(root_bump);
+        let root_ref: &bumpalo::Bump = &*root_arena._bumps[0];
+        let mut root_children: BumpVec<'_, NodeId> = BumpVec::new_in(root_ref);
 
-        for chunk in chunks {
-            let offset = merged.len() as u32;
+        // Determine parent for every data-chunk top element.
+        // `links` records (child, parent) pairs that cross chunk boundaries.
+        struct Link {
+            child: NodeId,
+            parent: NodeId,
+        }
+        let mut links: Vec<Link> = Vec::new();
+        // Stack: (headline-id, level)
+        let mut stack: Vec<(NodeId, usize)> = Vec::new();
 
-            for &id in &chunk.top_elements {
-                global_children.push(NodeId::new(0, id.local() + offset));
-            }
+        for (arena, top_ids) in &data_results {
+            for &id in top_ids {
+                let node = &arena[id];
+                let level = match &node.data {
+                    Syntax::Headline(data) => data.level,
+                    _ => 0,
+                };
 
-            merged.extend(chunk.nodes);
-
-            // Rebase every NodeId reference inside this chunk's nodes.
-            for i in (offset as usize)..merged.len() {
-                let node = &mut merged[i];
-
-                if let Some(parent) = &mut node.parent {
-                    *parent = NodeId::new(0, parent.local() + offset);
-                }
-
-                for child in &mut node.children {
-                    *child = NodeId::new(0, child.local() + offset);
-                }
-
-                if let Syntax::Headline(ref mut data) = node.data {
-                    for obj in &mut data.title_objects {
-                        *obj = NodeId::new(0, obj.local() + offset);
+                // Pop stack until we find a headline strictly shallower
+                // (lower level number) than the current element.
+                while let Some(&(_, lvl)) = stack.last() {
+                    if lvl >= level {
+                        stack.pop();
+                    } else {
+                        break;
                     }
                 }
-            }
 
-            bumps.push(chunk.bump);
+                let parent = if level > 0 {
+                    stack.last().map(|&(pid, _)| pid)
+                } else {
+                    None
+                };
+
+                match parent {
+                    Some(pid) => links.push(Link { child: id, parent: pid }),
+                    None => {
+                        root_children.push(id);
+                    }
+                }
+
+                if level > 0 {
+                    stack.push((id, level));
+                }
+            }
         }
 
-        // Root's children: allocate using one of the boxed bumps.
-        let root_ref: &bumpalo::Bump = &*bumps[bumps.len() - 1];
-        let mut root_children: BumpVec<'_, NodeId> = BumpVec::new_in(root_ref);
-        root_children.extend(global_children);
+        // Build the root OrgData node.
+        // SAFETY: root_children borrows root_ref which lives in
+        // root_arena._bumps (both move into the returned Forest).
         let root_children: BumpVec<'a, NodeId> = unsafe { std::mem::transmute(root_children) };
-
-        let root_local = merged.len() as u32;
-        merged.push(SyntaxNode {
+        let root_id = root_arena.alloc(SyntaxNode {
             parent: None,
             children: root_children,
             data: Syntax::OrgData,
-            location: Interval {
-                start: 0,
-                end: input_len,
-            },
+            location: Interval { start: 0, end: input.len() },
             content_location: None,
             post_blank: 0,
             affiliated: None,
         });
 
-        // Build a chunk arena with the merged nodes; per-chunk bumps are
-        // stored in `_bumps` so BumpVec references remain valid.
-        let arena = ChunkArena {
-            chunk_id: 0,
-            _base: 0,
-            nodes: merged,
-            _bumps: bumps,
-        };
-        (arena, NodeId::new(0, root_local))
+        // Assemble the forest: chunk 0 = root, then data chunks in order.
+        let mut forest_chunks: Vec<ChunkArena<'a, 'a>> =
+            Vec::with_capacity(data_results.len() + 1);
+        forest_chunks.push(root_arena);
+        for (arena, _) in data_results {
+            forest_chunks.push(arena);
+        }
+        let mut forest = Forest::from_chunks(forest_chunks, root_id);
+
+        // Apply cross-chunk parent/child links. Each link is applied
+        // sequentially so that the borrow from chunks[p_idx] is dropped
+        // before chunks[c_idx] is borrowed.
+        for link in &links {
+            let p_idx = link.parent.chunk() as usize;
+            let c_idx = link.child.chunk() as usize;
+            forest.chunks[p_idx][link.parent].children.push(link.child);
+            forest.chunks[c_idx][link.child].parent = Some(link.parent);
+        }
+
+        forest
     }
 
-    /// Parse `input` using multiple threads, splitting at level-1 headline
-    /// boundaries.  Each chunk runs on a dedicated `rayon` worker with its
-    /// own `bumpalo::Bump`.
+    /// Parse `input` using multiple threads, splitting at all headline
+    /// boundaries (any level).  Headline starts are greedily packed into
+    /// byte-balanced groups (≈ cores × 3) so that each `rayon` worker
+    /// receives a similarly-sized workload.
     ///
-    /// Semantically the returned [`ChunkArena`] is identical to the one produced
-    /// by [`Parser::parse_buffer`], but the parse may be up to 4× faster when
-    /// the input contains several top-level headlines.
+    /// Each chunk is parsed with its own `bumpalo::Bump` and a chunk-local
+    /// `NodeId` space.  A spine pass then assembles the per-chunk arenas
+    /// into a single [`Forest`] by creating a root node and linking
+    /// parent/child relationships across chunk boundaries.
     pub fn parse_parallel<'a, E>(
         input: &'a str,
         granularity: ParseGranularity,
         environment: &E,
-    ) -> (ChunkArena<'a, 'a>, NodeId)
+    ) -> Forest<'a, 'a>
     where
         E: environment::Environment + Sync + Clone,
     {
         let tab_width = environment.tab_width();
         let radio_targets = collect_radio_targets(input);
 
-        let headlines = find_level1_headlines(input);
+        let starts = find_all_headline_starts(input);
+        let spans = balance_spans(input, &starts);
 
-        let mut spans: Vec<(usize, usize)> = Vec::with_capacity(headlines.len().max(1) + 1);
-
-        if headlines.is_empty() {
-            spans.push((0, input.len()));
-        } else {
-            if headlines[0] > 0 {
-                spans.push((0, headlines[0]));
-            }
-            for i in 0..headlines.len() {
-                let start = headlines[i];
-                let end = headlines.get(i + 1).copied().unwrap_or(input.len());
-                spans.push((start, end));
-            }
-        }
-
-        let chunk_results: Vec<ChunkOutput<'a>> = spans
+        // Parse each span in parallel. Data chunks get chunk_ids 1..N
+        // (0 is reserved for the root chunk created in the spine pass).
+        let send_results: Vec<SendChunk<'a>> = spans
             .par_iter()
-            .map(|&span| {
-                parse_chunk(
+            .enumerate()
+            .map(|(i, &span)| {
+                parse_chunk_with_id(
                     input,
+                    (i + 1) as u32,
                     span,
                     granularity,
                     environment,
@@ -3081,7 +3134,12 @@ pub(crate) mod par {
             })
             .collect();
 
-        merge_chunks(chunk_results, input.len())
+        let results: Vec<(ChunkArena<'a, 'a>, Vec<NodeId>)> = send_results
+            .into_iter()
+            .map(|SendChunk(a, t)| (a, t))
+            .collect();
+
+        spine_pass(input, results)
     }
 
     #[cfg(test)]
@@ -3090,61 +3148,77 @@ pub(crate) mod par {
         use crate::data::SyntaxT;
         use crate::environment::DefaultEnvironment;
 
-        fn count_nodes(arena: &ChunkArena<'_, '_>, id: NodeId) -> usize {
+        fn count_nodes(forest: &Forest<'_, '_>, id: NodeId) -> usize {
             let mut count = 1;
-            let node = &arena[id];
+            let node = &forest[id];
             for &child in &node.children {
-                count += count_nodes(arena, child);
+                count += count_nodes(forest, child);
             }
             count
         }
 
-        fn count_by_type(arena: &ChunkArena<'_, '_>, id: NodeId, typ: SyntaxT) -> usize {
+        fn count_by_type(forest: &Forest<'_, '_>, id: NodeId, typ: SyntaxT) -> usize {
             let mut count = 0;
-            if SyntaxT::from(&arena[id].data) == typ {
+            if SyntaxT::from(&forest[id].data) == typ {
                 count += 1;
             }
-            let node = &arena[id];
+            let node = &forest[id];
             for &child in &node.children {
-                count += count_by_type(arena, child, typ);
+                count += count_by_type(forest, child, typ);
             }
             count
+        }
+
+        fn serial_forest<'a>(arena: ChunkArena<'a, 'a>, root: NodeId) -> Forest<'a, 'a> {
+            Forest::from_chunks(vec![arena], root)
         }
 
         #[test]
         fn parallel_equals_serial_empty() {
             let input = "";
             let bump = bumpalo::Bump::new();
-            let mut serial =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
-            let (a1, r1) = serial.parse_buffer();
-            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
-            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+            let (a1, r1) =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                    .parse_buffer();
+            let serial = serial_forest(a1, r1);
+            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(
+                count_nodes(&serial, serial.root()),
+                count_nodes(&forest, forest.root())
+            );
         }
 
         #[test]
         fn parallel_equals_serial_no_headline() {
             let input = "just some text\nand more text\n";
             let bump = bumpalo::Bump::new();
-            let mut serial =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
-            let (a1, r1) = serial.parse_buffer();
-            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
-            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+            let (a1, r1) =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                    .parse_buffer();
+            let serial = serial_forest(a1, r1);
+            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(
+                count_nodes(&serial, serial.root()),
+                count_nodes(&forest, forest.root())
+            );
         }
 
         #[test]
         fn parallel_equals_serial_single_headline() {
             let input = "* Headline\nSome content.\n";
             let bump = bumpalo::Bump::new();
-            let mut serial =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
-            let (a1, r1) = serial.parse_buffer();
-            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
-            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+            let (a1, r1) =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                    .parse_buffer();
+            let serial = serial_forest(a1, r1);
+            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
             assert_eq!(
-                count_by_type(&a1, r1, SyntaxT::Headline),
-                count_by_type(&a2, r2, SyntaxT::Headline),
+                count_nodes(&serial, serial.root()),
+                count_nodes(&forest, forest.root())
+            );
+            assert_eq!(
+                count_by_type(&serial, serial.root(), SyntaxT::Headline),
+                count_by_type(&forest, forest.root(), SyntaxT::Headline),
             );
         }
 
@@ -3152,23 +3226,24 @@ pub(crate) mod par {
         fn parallel_equals_serial_two_headlines() {
             let input = "before\n* H1\na\n** H1.1\nb\n* H2\nc\n";
             let bump = bumpalo::Bump::new();
-            let mut serial =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
-            let (a1, r1) = serial.parse_buffer();
-            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            let (a1, r1) =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                    .parse_buffer();
+            let serial = serial_forest(a1, r1);
+            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
             assert_eq!(
-                count_nodes(&a1, r1),
-                count_nodes(&a2, r2),
+                count_nodes(&serial, serial.root()),
+                count_nodes(&forest, forest.root()),
                 "node count mismatch"
             );
             assert_eq!(
-                count_by_type(&a1, r1, SyntaxT::Headline),
-                count_by_type(&a2, r2, SyntaxT::Headline),
+                count_by_type(&serial, serial.root(), SyntaxT::Headline),
+                count_by_type(&forest, forest.root(), SyntaxT::Headline),
                 "headline count mismatch"
             );
             assert_eq!(
-                count_by_type(&a1, r1, SyntaxT::Section),
-                count_by_type(&a2, r2, SyntaxT::Section),
+                count_by_type(&serial, serial.root(), SyntaxT::Section),
+                count_by_type(&forest, forest.root(), SyntaxT::Section),
                 "section count mismatch"
             );
         }
@@ -3177,14 +3252,18 @@ pub(crate) mod par {
         fn parallel_equals_serial_many_headlines() {
             let input = "* A\n** A.1\n*** A.1.1\n* B\nsome text\n* C\n** C.1\n* D\n";
             let bump = bumpalo::Bump::new();
-            let mut serial =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
-            let (a1, r1) = serial.parse_buffer();
-            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
-            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+            let (a1, r1) =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                    .parse_buffer();
+            let serial = serial_forest(a1, r1);
+            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
             assert_eq!(
-                count_by_type(&a1, r1, SyntaxT::Headline),
-                count_by_type(&a2, r2, SyntaxT::Headline),
+                count_nodes(&serial, serial.root()),
+                count_nodes(&forest, forest.root())
+            );
+            assert_eq!(
+                count_by_type(&serial, serial.root(), SyntaxT::Headline),
+                count_by_type(&forest, forest.root(), SyntaxT::Headline),
             );
         }
     }
