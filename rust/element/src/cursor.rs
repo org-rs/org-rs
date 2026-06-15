@@ -352,13 +352,12 @@ impl<'a> Cursor<'a> {
         result
     }
 
-    #[inline]
     /// Checks if current line matches a given regex
     /// This function determines whether the text in
     /// the current buffer directly following cursor matches
     /// the regular expression regexp.
-    /// “Directly following” means precisely that:
-    /// the search is “anchored” and it can succeed only
+    /// "Directly following" means precisely that:
+    /// the search is "anchored" and it can succeed only
     /// starting with the first character following point.
     /// The result is true if so, false otherwise.
     /// This function does not move cursor
