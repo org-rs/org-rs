@@ -16,7 +16,7 @@
     clippy::needless_range_loop,
     reason = "This is a moronic lint, that makes simple interactions complicated for no reason"
 )]
-use memchr::{memchr, memchr2, memchr3, memmem};
+use memchr::{memchr, memchr2, memchr3, memmem, memrchr};
 
 use crate::{
     affiliated::ElementSpan,
@@ -29,14 +29,11 @@ use crate::{
         NodeArena, NodeId, RadioTargetData, ScriptFlags, ScriptKind, StatisticsCookieData, Syntax,
         SyntaxNode, SyntaxT, TimestampData,
     },
-    drawer::REGEX_DRAWER,
     environment,
-    headline::{REGEX_CLOCK_LINE, REGEX_PLANNING_LINE},
     keyword::*,
     latex::REGEX_LATEX_BEGIN_ENVIRIONMENT,
     list::*,
     markup::{REGEX_DIARY_SEXP, REGEX_FOOTNOTE_DEFINITION},
-    table::REGEX_TABLE_BORDER,
 };
 
 /// determines the depth of the recursion.
@@ -514,24 +511,18 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
 
             let element = self.current_element(span.end, mode, structure);
 
-            let element_end;
-            let element_content;
-            {
-                let node = self.arena.get(element);
-                element_end = node.location.end;
-                element_content = node.content_location;
-            }
+            let node_ref = self.arena.get(element);
+            let element_end = node_ref.location.end;
+            let element_content = node_ref.content_location;
+            let is_greater = SyntaxT::from(&node_ref.data).is_greater_element();
+            let data_disc = SyntaxT::from(&node_ref.data);
+            let list_struct = match &node_ref.data {
+                Syntax::PlainList(d) => Some(d.structure),
+                _ => None,
+            };
             self.cursor.set(element_end);
 
             if let Some(content_location) = element_content {
-                let is_greater;
-                let data_disc;
-                {
-                    let node = self.arena.get(element);
-                    is_greater = SyntaxT::from(&node.data).is_greater_element();
-                    data_disc = SyntaxT::from(&node.data);
-                }
-
                 if is_greater {
                     let recurse = (SyntaxT::Headline == data_disc)
                         || (self.granularity == ParseGranularity::Element
@@ -540,18 +531,11 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                             && (self.granularity == ParseGranularity::GreaterElement));
 
                     if recurse {
-                        let list_sturct = {
-                            let node = self.arena.get(element);
-                            match &node.data {
-                                Syntax::PlainList(d) => Some(d.structure),
-                                _ => None,
-                            }
-                        };
 
                         let new_mode = Parser::<Environment>::next_mode(mode, data_disc, true);
 
                         let mut children =
-                            self.parse_elements(content_location, new_mode, list_sturct);
+                            self.parse_elements(content_location, new_mode, list_struct);
                         // Emacs creates a paragraph for a blank-only region inside
                         // quote / center / special blocks (the lone blank line between
                         // `#+BEGIN_QUOTE` and `#+END_QUOTE` is a one-newline-wide
@@ -591,13 +575,11 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             }
 
             if self.granularity == ParseGranularity::Object {
-                let title_location = {
-                    let node = self.arena.get(element);
-                    if let Syntax::Headline(ref data) = node.data {
-                        data.title_location
-                    } else {
-                        None
-                    }
+                let node = self.arena.get(element);
+                let title_location = if let Syntax::Headline(ref data) = node.data {
+                    data.title_location
+                } else {
+                    None
                 };
                 if let Some(loc) = title_location {
                     let title_objects =
@@ -660,10 +642,24 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             }
 
             {
-                let maybe_headline_offset = self.cursor.line_beginning_position(Some(0));
-                let is_prev_line_headline =
-                    self.input.as_bytes().get(maybe_headline_offset) == Some(&b'*');
-                let is_match_planning = self.cursor.looking_at(&REGEX_PLANNING_LINE).is_some();
+                let cur = self.cursor.pos();
+                let bytes = self.input.as_bytes();
+                let line_start = memrchr(b'\n', &bytes[..cur]).map_or(0, |i| i + 1);
+                let prev_line_start = if line_start == 0 {
+                    0
+                } else {
+                    memrchr(b'\n', &bytes[..line_start - 1]).map_or(0, |i| i + 1)
+                };
+                let is_prev_line_headline = bytes.get(prev_line_start) == Some(&b'*');
+                let line_limit = memchr(b'\n', &bytes[cur..]).map_or(bytes.len(), |i| cur + i);
+                let line = &bytes[cur..line_limit];
+                let non_ws = line.iter().position(|&b| b != b' ' && b != b'\t');
+                let is_match_planning = non_ws.is_some_and(|i| {
+                    let kw = &line[i..];
+                    kw.starts_with(b"CLOSED:")
+                        || kw.starts_with(b"DEADLINE:")
+                        || kw.starts_with(b"SCHEDULED:")
+                });
 
                 if mode == Planning && is_prev_line_headline && is_match_planning {
                     return self.planning_parser(limit);
@@ -811,31 +807,32 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                     self.cursor.goto_line_begin();
                     return self.paragraph_parser(span);
                 }
-                // Drawer / fixed-width
                 Some(b':') => {
-                    if looking_at!(REGEX_DRAWER, self).is_some() {
-                        return self.drawer_parser(span, mode);
-                    }
-                    // Fixed-width: `[ \t]*:( |$)` — content_byte is ':' so the colon
-                    // position is already known; just test the byte that follows it.
-                    {
-                        let bytes = &self.input.as_bytes()[cur2..];
-                        let colon_i = bytes
-                            .iter()
-                            .position(|&b| b != b' ' && b != b'\t')
-                            .unwrap_or(0);
-                        if matches!(bytes.get(colon_i + 1), None | Some(b' ' | b'\n')) {
-                            return self.fixed_width_parser(span);
+                    let input = self.input.as_bytes();
+                    let line_limit = memchr(b'\n', &input[cur2..]).map_or(input.len(), |i| cur2 + i);
+                    let line = &input[cur2..line_limit];
+                    let colon_pos = line.iter().position(|&b| b != b' ' && b != b'\t').unwrap_or(line.len());
+                    // Drawer: `:NAME:` followed by optional whitespace
+                    if colon_pos < line.len() && line[colon_pos] == b':' {
+                        let name_start = colon_pos + 1;
+                        let name_end = name_start
+                            + line[name_start..]
+                                .iter()
+                                .position(|&b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                                .unwrap_or(line.len().saturating_sub(name_start));
+                        if name_end > name_start
+                            && line.get(name_end) == Some(&b':')
+                            && line[name_end + 1..].iter().all(|&b| b == b' ' || b == b'\t')
+                        {
+                            return self.drawer_parser(span, mode);
                         }
                     }
-                }
-                // Table
-                #[allow(clippy::collapsible_match)]
-                Some(b'|') => {
-                    if looking_at!(REGEX_TABLE_BORDER, self).is_some() {
-                        return self.table_parser(span);
+                    // Fixed-width: `: ` or `:` at end-of-line
+                    if matches!(line.get(colon_pos + 1), None | Some(b' ' | b'\n')) {
+                        return self.fixed_width_parser(span);
                     }
                 }
+                Some(b'|') => return self.table_parser(span),
                 // Horizontal rule
                 Some(b'-') => {
                     let line = &self.input[cur2..];
@@ -844,10 +841,12 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                         return self.horizontal_rule_parser(span);
                     }
                 }
-                // Clock (with leading whitespace allowed)
-                #[allow(clippy::collapsible_match)]
                 Some(b'C') => {
-                    if looking_at!(REGEX_CLOCK_LINE, self).is_some() {
+                    let input = self.input.as_bytes();
+                    let line_limit = memchr(b'\n', &input[cur2..]).map_or(input.len(), |i| cur2 + i);
+                    let line = &input[cur2..line_limit];
+                    let ws = line.iter().position(|&b| b != b' ' && b != b'\t').unwrap_or(line.len());
+                    if line[ws..].len() >= 6 && line[ws..][..6].eq_ignore_ascii_case(b"clock:") {
                         return self.clock_line_parser(limit);
                     }
                 }

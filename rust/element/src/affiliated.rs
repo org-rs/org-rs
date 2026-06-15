@@ -45,11 +45,10 @@
 //! "CAPTION" keyword can contain objects in both VALUE and OPTIONAL fileds.
 
 use crate::cursor::CachedRegex;
-use crate::cursor::REGEX_EMPTY_LINE;
 use crate::data::{Interval, StringOrObject, SyntaxT};
 use crate::parser::Parser;
+use memchr::memchr;
 use regex::{Match, Regex};
-use std::collections::HashMap;
 
 lazy_static! {
 
@@ -186,8 +185,8 @@ pub struct AffiliatedData<'a, 'b> {
     /// DUAL
     pub results: Option<DualVal<&'a str>>,
 
-    /// MULTI
-    pub attr: HashMap<String, Vec<&'a str>>,
+    /// MULTI: backend → values (stored as Vec for 0-1 entry common case)
+    pub attr: Vec<(String, Vec<&'a str>)>,
 }
 
 impl<'a, 'b> Default for AffiliatedData<'a, 'b> {
@@ -198,7 +197,7 @@ impl<'a, 'b> Default for AffiliatedData<'a, 'b> {
             header: vec![],
             name: None,
             results: None,
-            attr: HashMap::new(),
+            attr: vec![],
         }
     }
 }
@@ -293,10 +292,9 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                 "HEADER" => output.header.push(value),
                 "ATTR" => {
                     let backend = captures.name("ATTR").unwrap().as_str().to_ascii_uppercase();
-                    if let Some(vec) = output.attr.get_mut(backend.as_str()) {
-                        vec.push(value);
-                    } else {
-                        output.attr.insert(backend, vec![value]);
+                    match output.attr.iter_mut().find(|(k, _)| k == &backend) {
+                        Some((_, v)) => v.push(value),
+                        None => output.attr.push((backend, vec![value])),
                     }
                 }
 
@@ -308,9 +306,14 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
 
         // If affiliated keywords are orphaned: move back to first one.
         // They will be parsed as a paragraph.
-        if looking_at!(REGEX_EMPTY_LINE, self).is_some() {
-            self.cursor.set(origin);
-            return ElementSpan::new((origin, limit)).build();
+        {
+            let bytes = self.input.as_bytes();
+            let cur = self.cursor.pos();
+            let line_end = memchr(b'\n', &bytes[cur..]).map_or(bytes.len(), |i| cur + i);
+            if bytes[cur..line_end].iter().all(|&b| b == b' ' || b == b'\t') {
+                self.cursor.set(origin);
+                return ElementSpan::new((origin, limit)).build();
+            }
         }
 
         // If the cursor never moved (no lines consumed) there are no
@@ -331,11 +334,10 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
 mod test {
     use super::REGEX_AFFILIATED;
     use crate::affiliated::DualVal;
-    use crate::cursor::Cursor;
-    use crate::data::StringOrObject;
-    use crate::environment::DefaultEnvironment;
-    use crate::parser::{ParseGranularity, Parser};
-    use std::collections::HashMap;
+use crate::cursor::Cursor;
+use crate::data::StringOrObject;
+use crate::environment::DefaultEnvironment;
+use crate::parser::{ParseGranularity, Parser};
 
     #[test]
     fn test_re() {
@@ -438,8 +440,7 @@ mod test {
         assert_eq!(0, maybe_collected.span.start);
         assert!(maybe_collected.affiliated.is_some());
         let collected = maybe_collected.affiliated.unwrap();
-        let mut test_attrs: HashMap<String, Vec<&str>> = HashMap::new();
-        test_attrs.insert("ATTR_HTML".to_string(), vec![":file filename.ext"]);
+        let test_attrs = vec![("ATTR_HTML".to_string(), vec![":file filename.ext"])];
         assert_eq!(test_attrs, collected.attr);
 
         let test_caption: Vec<DualVal<StringOrObject>> = vec![DualVal {
