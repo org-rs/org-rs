@@ -449,11 +449,15 @@ impl<'a> Cursor<'a> {
     /// threshold of 15 stars. Inline-task lines are skipped, so a section
     /// (which contains inline tasks) ends only at a genuine headline.
     #[inline]
-    pub fn next_real_headline(&mut self) -> Option<usize> {
+    pub fn next_real_headline(&mut self, limit: usize) -> Option<usize> {
         self.next::<LinesMetric>();
         let beg = self.pos();
+        let end = limit.min(self.data.len());
+        if beg >= end {
+            return None;
+        }
         let bytes = self.data.as_bytes();
-        for m in REGEX_HEADLINE_MULTILINE.find_iter(&self.data[beg..]) {
+        for m in REGEX_HEADLINE_MULTILINE.find_iter(&self.data[beg..end]) {
             let p = beg + m.start();
             let stars = bytes[p..].iter().take_while(|&&b| b == b'*').count();
             if stars < 15 {

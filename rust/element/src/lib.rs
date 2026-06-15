@@ -75,7 +75,7 @@ pub mod prelude {
     pub use crate::list::{CheckBox, ItemData, ListItem, ListKind, ListStruct, PlainListData};
     pub use crate::markup::FootnoteDefinitionData;
     #[cfg(feature = "par-parse")]
-    pub use crate::parser::par::parse_parallel;
+    pub use crate::parser::par::{parse_parallel, DEFAULT_CHUNK_MULTIPLIER};
     pub use crate::parser::{ParseGranularity, Parser, ParserMode};
     pub use crate::table::TableRowType;
     pub use bumpalo;

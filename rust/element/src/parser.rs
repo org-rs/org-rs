@@ -174,8 +174,39 @@ fn plain_link_proto_len(bytes: &[u8], link_types: &[&str]) -> Option<usize> {
 /// does not span line boundaries.  We also skip matches that appear inside
 /// `=...=` or `~...~` inline code spans.
 fn collect_radio_targets(input: &str) -> Vec<&str> {
+    let bytes = input.as_bytes();
+
+    // Radio targets are rare: jump directly to each `<<<` occurrence with a
+    // single shared searcher rather than walking every line of the buffer
+    // (which, on a large file with even one `<<<`, costs more than the entire
+    // parse).  For each occurrence we resolve the containing line and reuse the
+    // existing per-line extraction logic, deduplicating lines so a line with
+    // multiple `<<<` is processed at most once.
     let mut targets: Vec<&str> = Vec::new();
-    for line in input.lines() {
+    let mut processed_line_end = 0usize;
+
+    for pos in memmem::find_iter(bytes, b"<<<") {
+        // Skip occurrences that fall inside a line we've already handled.
+        if pos < processed_line_end {
+            continue;
+        }
+        let line_start = match memrchr(b'\n', &bytes[..pos]) {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        let line_end = match memchr(b'\n', &bytes[pos..]) {
+            Some(i) => pos + i,
+            None => bytes.len(),
+        };
+        // Advance past this line so later occurrences on it are skipped.
+        processed_line_end = line_end + 1;
+
+        // Match `str::lines()` semantics, which strips a trailing `\r`.
+        let mut line = &input[line_start..line_end];
+        if let Some(stripped) = line.strip_suffix('\r') {
+            line = stripped;
+        }
+
         if let Some(target) = extract_radio_target_line(line) {
             if !target.is_empty() && !targets.contains(&target) {
                 targets.push(target);
@@ -636,7 +667,7 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
 
             if mode == Section || mode == FirstSection {
                 let p = self.cursor.pos();
-                let lim = self.cursor.next_real_headline().unwrap_or(limit).min(limit);
+                let lim = self.cursor.next_real_headline(limit).unwrap_or(limit);
                 self.cursor.set(p);
                 return self.section_parser(lim);
             }
@@ -2894,8 +2925,7 @@ pub(crate) mod par {
             let pos = offset + 1;
             let tail = &bytes[pos..];
             let stars = tail.iter().take_while(|&&b| b == b'*').count();
-            if (1..=8).contains(&stars)
-                && tail.get(stars).is_some_and(|&b| b == b' ' || b == b'\t')
+            if (1..=8).contains(&stars) && tail.get(stars).is_some_and(|&b| b == b' ' || b == b'\t')
             {
                 positions.push(pos);
             }
@@ -2906,15 +2936,20 @@ pub(crate) mod par {
 
     /// Greedily group headline positions into byte-balanced spans.
     ///
-    /// Produces `N ≈ cores × 3` groups (minimum 4).  Each group spans one
-    /// or more consecutive headlines whose combined byte size is roughly
-    /// `total_bytes / N`.  The preamble (text before the first headline)
-    /// gets its own span; each remaining span starts at a headline boundary.
-    fn balance_spans(input: &str, starts: &[usize]) -> Vec<(usize, usize)> {
+    /// Produces `N ≈ cores × chunk_multiplier` groups (minimum 8).  Each
+    /// group spans one or more consecutive headlines whose combined byte size
+    /// is roughly `total_bytes / N`.  The preamble (text before the first
+    /// headline) gets its own span; each remaining span starts at a headline
+    /// boundary.
+    fn balance_spans(
+        input: &str,
+        starts: &[usize],
+        chunk_multiplier: usize,
+    ) -> Vec<(usize, usize)> {
         let num_cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        let target_count = (num_cores * 3).max(4);
+        let target_count = (num_cores * chunk_multiplier).max(8);
         let total = input.len();
         let target_bytes = (total / target_count).max(1);
 
@@ -2942,11 +2977,7 @@ pub(crate) mod par {
             while j < starts.len() && (starts[j] - group_start) < target_bytes {
                 j += 1;
             }
-            let group_end = if j < starts.len() {
-                starts[j]
-            } else {
-                total
-            };
+            let group_end = if j < starts.len() { starts[j] } else { total };
             spans.push((group_start, group_end));
             i = j;
         }
@@ -2968,6 +2999,7 @@ pub(crate) mod par {
         radio_targets: Vec<&'a str>,
     ) -> SendChunk<'a> {
         let bump: Box<bumpalo::Bump> = Box::new(bumpalo::Bump::new());
+
         let (arena, top_elements) = {
             let mut parser = Parser {
                 cursor: Cursor::new(input, span.0),
@@ -3045,7 +3077,10 @@ pub(crate) mod par {
                 };
 
                 match parent {
-                    Some(pid) => links.push(Link { child: id, parent: pid }),
+                    Some(pid) => links.push(Link {
+                        child: id,
+                        parent: pid,
+                    }),
                     None => {
                         root_children.push(id);
                     }
@@ -3065,15 +3100,17 @@ pub(crate) mod par {
             parent: None,
             children: root_children,
             data: Syntax::OrgData,
-            location: Interval { start: 0, end: input.len() },
+            location: Interval {
+                start: 0,
+                end: input.len(),
+            },
             content_location: None,
             post_blank: 0,
             affiliated: None,
         });
 
         // Assemble the forest: chunk 0 = root, then data chunks in order.
-        let mut forest_chunks: Vec<ChunkArena<'a, 'a>> =
-            Vec::with_capacity(data_results.len() + 1);
+        let mut forest_chunks: Vec<ChunkArena<'a, 'a>> = Vec::with_capacity(data_results.len() + 1);
         forest_chunks.push(root_arena);
         for (arena, _) in data_results {
             forest_chunks.push(arena);
@@ -3095,17 +3132,22 @@ pub(crate) mod par {
 
     /// Parse `input` using multiple threads, splitting at all headline
     /// boundaries (any level).  Headline starts are greedily packed into
-    /// byte-balanced groups (≈ cores × 3) so that each `rayon` worker
-    /// receives a similarly-sized workload.
+    /// byte-balanced groups (≈ cores × chunk_multiplier) so that each
+    /// `rayon` worker receives a similarly-sized workload.
     ///
     /// Each chunk is parsed with its own `bumpalo::Bump` and a chunk-local
     /// `NodeId` space.  A spine pass then assembles the per-chunk arenas
     /// into a single [`Forest`] by creating a root node and linking
     /// parent/child relationships across chunk boundaries.
+    /// Default chunk multiplier (cores × 8).  Pass to [`parse_parallel`] to
+    /// get the current default behaviour.
+    pub const DEFAULT_CHUNK_MULTIPLIER: usize = 8;
+
     pub fn parse_parallel<'a, E>(
         input: &'a str,
         granularity: ParseGranularity,
         environment: &E,
+        chunk_multiplier: usize,
     ) -> Forest<'a, 'a>
     where
         E: environment::Environment + Sync + Clone,
@@ -3114,10 +3156,8 @@ pub(crate) mod par {
         let radio_targets = collect_radio_targets(input);
 
         let starts = find_all_headline_starts(input);
-        let spans = balance_spans(input, &starts);
+        let spans = balance_spans(input, &starts, chunk_multiplier);
 
-        // Parse each span in parallel. Data chunks get chunk_ids 1..N
-        // (0 is reserved for the root chunk created in the spine pass).
         let send_results: Vec<SendChunk<'a>> = spans
             .par_iter()
             .enumerate()
@@ -3177,11 +3217,15 @@ pub(crate) mod par {
         fn parallel_equals_serial_empty() {
             let input = "";
             let bump = bumpalo::Bump::new();
-            let (a1, r1) =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
-                    .parse_buffer();
+            let (a1, r1) = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                .parse_buffer();
             let serial = serial_forest(a1, r1);
-            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            let forest = parse_parallel(
+                input,
+                ParseGranularity::Object,
+                &DefaultEnvironment,
+                DEFAULT_CHUNK_MULTIPLIER,
+            );
             assert_eq!(
                 count_nodes(&serial, serial.root()),
                 count_nodes(&forest, forest.root())
@@ -3192,11 +3236,15 @@ pub(crate) mod par {
         fn parallel_equals_serial_no_headline() {
             let input = "just some text\nand more text\n";
             let bump = bumpalo::Bump::new();
-            let (a1, r1) =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
-                    .parse_buffer();
+            let (a1, r1) = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                .parse_buffer();
             let serial = serial_forest(a1, r1);
-            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            let forest = parse_parallel(
+                input,
+                ParseGranularity::Object,
+                &DefaultEnvironment,
+                DEFAULT_CHUNK_MULTIPLIER,
+            );
             assert_eq!(
                 count_nodes(&serial, serial.root()),
                 count_nodes(&forest, forest.root())
@@ -3207,11 +3255,15 @@ pub(crate) mod par {
         fn parallel_equals_serial_single_headline() {
             let input = "* Headline\nSome content.\n";
             let bump = bumpalo::Bump::new();
-            let (a1, r1) =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
-                    .parse_buffer();
+            let (a1, r1) = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                .parse_buffer();
             let serial = serial_forest(a1, r1);
-            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            let forest = parse_parallel(
+                input,
+                ParseGranularity::Object,
+                &DefaultEnvironment,
+                DEFAULT_CHUNK_MULTIPLIER,
+            );
             assert_eq!(
                 count_nodes(&serial, serial.root()),
                 count_nodes(&forest, forest.root())
@@ -3226,11 +3278,15 @@ pub(crate) mod par {
         fn parallel_equals_serial_two_headlines() {
             let input = "before\n* H1\na\n** H1.1\nb\n* H2\nc\n";
             let bump = bumpalo::Bump::new();
-            let (a1, r1) =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
-                    .parse_buffer();
+            let (a1, r1) = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                .parse_buffer();
             let serial = serial_forest(a1, r1);
-            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            let forest = parse_parallel(
+                input,
+                ParseGranularity::Object,
+                &DefaultEnvironment,
+                DEFAULT_CHUNK_MULTIPLIER,
+            );
             assert_eq!(
                 count_nodes(&serial, serial.root()),
                 count_nodes(&forest, forest.root()),
@@ -3252,11 +3308,15 @@ pub(crate) mod par {
         fn parallel_equals_serial_many_headlines() {
             let input = "* A\n** A.1\n*** A.1.1\n* B\nsome text\n* C\n** C.1\n* D\n";
             let bump = bumpalo::Bump::new();
-            let (a1, r1) =
-                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
-                    .parse_buffer();
+            let (a1, r1) = Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump)
+                .parse_buffer();
             let serial = serial_forest(a1, r1);
-            let forest = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            let forest = parse_parallel(
+                input,
+                ParseGranularity::Object,
+                &DefaultEnvironment,
+                DEFAULT_CHUNK_MULTIPLIER,
+            );
             assert_eq!(
                 count_nodes(&serial, serial.root()),
                 count_nodes(&forest, forest.root())

@@ -987,13 +987,17 @@ fn bench_rust(input: &str) -> (Duration, usize) {
 
 /// Time org-rs parallel parsing of `input` over a short budget.
 #[cfg(feature = "par-parse")]
-fn bench_rust_par(input: &str) -> (Duration, usize) {
+fn bench_rust_par(input: &str, chunk_multiplier: usize) -> (Duration, usize) {
     use org_element::environment::ComplianceEnvironment;
 
     // Warm up.
     {
-        let forest =
-            org_element::parse_parallel(input, ParseGranularity::Object, &ComplianceEnvironment);
+        let forest = org_element::parse_parallel(
+            input,
+            ParseGranularity::Object,
+            &ComplianceEnvironment,
+            chunk_multiplier,
+        );
         drop(forest);
     }
 
@@ -1003,8 +1007,12 @@ fn bench_rust_par(input: &str) -> (Duration, usize) {
     let mut iters = 0usize;
     while start.elapsed() < budget || iters < 16 {
         let t0 = Instant::now();
-        let _forest =
-            org_element::parse_parallel(input, ParseGranularity::Object, &ComplianceEnvironment);
+        let _forest = org_element::parse_parallel(
+            input,
+            ParseGranularity::Object,
+            &ComplianceEnvironment,
+            chunk_multiplier,
+        );
         let dt = t0.elapsed();
         if dt < best {
             best = dt;
@@ -1063,12 +1071,17 @@ fn fmt_ms(d: Duration) -> String {
 
 /// Run benchmark mode over `org_files`, printing a comparison table.
 #[cfg(debug_assertions)]
-fn run_benchmark(_org_files: &[PathBuf], _use_emacs: bool, _parallel: bool) {
+fn run_benchmark(
+    _org_files: &[PathBuf],
+    _use_emacs: bool,
+    _parallel: bool,
+    _chunk_multiplier: usize,
+) {
     compile_error!("benchmark mode requires --release (debug symbols make results meaningless)");
 }
 
 #[cfg(not(debug_assertions))]
-fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool) {
+fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool, chunk_multiplier: usize) {
     let n = org_files.len();
     if n == 0 {
         eprintln!("no files to benchmark");
@@ -1113,7 +1126,7 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool) {
         let (rust_par, rust_par_iters) = if parallel {
             #[cfg(feature = "par-parse")]
             {
-                let (t, n) = bench_rust_par(&input);
+                let (t, n) = bench_rust_par(&input, chunk_multiplier);
                 (Some(t), Some(n))
             }
             #[cfg(not(feature = "par-parse"))]
@@ -1364,6 +1377,8 @@ Options:
                         selected files.  Runs sequentially for stable timing.
   --parallel            In --benchmark mode, also benchmark the parallel parser
                         (requires the `par-parse` feature).
+  --chunks <N>          Chunk multiplier for parallel parser (default 8).
+                        Parallel splits into ≈cores×N byte-balanced groups.
   --no-emacs            In --benchmark mode, time org-rs only (no emacs).
   --no-cache            Do not read or write the on-disk oracle cache.
 
@@ -1397,6 +1412,7 @@ fn main() {
     let mut no_cache = false;
     let mut no_emacs = false;
     let mut parallel = false;
+    let mut chunk_multiplier = 8usize;
     let mut add_to_corpus = false;
 
     {
@@ -1499,6 +1515,16 @@ fn main() {
                 }
                 "--parallel" => {
                     parallel = true;
+                }
+                "--chunks" => {
+                    i += 1;
+                    if i >= args.len() {
+                        eprintln!("error: --chunks requires a number");
+                        std::process::exit(1);
+                    }
+                    chunk_multiplier = args[i]
+                        .parse()
+                        .expect("error: --chunks requires a positive integer");
                 }
                 "-a" | "--add" => {
                     add_to_corpus = true;
@@ -1624,7 +1650,7 @@ fn main() {
     // Benchmark mode: skip discrepancy analysis entirely and just compare
     // parse performance.  Runs sequentially for accurate timing.
     if benchmark {
-        run_benchmark(&org_files, !no_emacs, parallel);
+        run_benchmark(&org_files, !no_emacs, parallel, chunk_multiplier);
         return;
     }
 

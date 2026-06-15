@@ -438,7 +438,10 @@ fn find_headline_end(input: &str, from: usize, level: usize, limit: usize) -> us
     // `from` is always content_start = line_end + 1, so bytes[from-1] == b'\n'.
     // Check if `from` itself opens a sibling/parent headline.
     if let Some(&b'*') = bytes.get(from) {
-        let stars = bytes[from..limit].iter().take_while(|&&b| b == b'*').count();
+        let stars = bytes[from..limit]
+            .iter()
+            .take_while(|&&b| b == b'*')
+            .count();
         if stars <= level
             && bytes
                 .get(from + stars)
