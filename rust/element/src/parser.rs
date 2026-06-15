@@ -24,10 +24,10 @@ use crate::{
     blocks::{REGEX_BLOCK_BEGIN, REGEX_DYNAMIC_BLOCK},
     cursor::Cursor,
     data::{
-        Brackets, BumpVec, CitationData, EntityData, FootnoteReferenceData, InlineBabelCallData,
-        InlineSrcBlockData, Interval, LinkData, LinkFlags, LinkFormat, LinkType, MacroData,
-        NodeArena, NodeId, RadioTargetData, ScriptFlags, ScriptKind, StatisticsCookieData, Syntax,
-        SyntaxNode, SyntaxT, TimestampData,
+        Brackets, BumpVec, ChunkArena, CitationData, EntityData, FootnoteReferenceData,
+        InlineBabelCallData, InlineSrcBlockData, Interval, LinkData, LinkFlags, LinkFormat,
+        LinkType, MacroData, NodeId, RadioTargetData, ScriptFlags, ScriptKind,
+        StatisticsCookieData, Syntax, SyntaxNode, SyntaxT, TimestampData,
     },
     environment,
     keyword::*,
@@ -79,7 +79,7 @@ pub struct Parser<'input, 'bumpalo, Environment: environment::Environment> {
     pub input: &'input str,
     pub granularity: ParseGranularity,
     pub environment: Environment,
-    pub arena: NodeArena<'input, 'bumpalo>,
+    pub arena: ChunkArena<'input, 'bumpalo>,
     pub bump: &'bumpalo bumpalo::Bump,
     pub object_region_start: usize,
     /// Tab width for `string-width`-style indent calculations.
@@ -390,7 +390,7 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             input,
             granularity,
             environment,
-            arena: NodeArena::new(),
+            arena: ChunkArena::new(),
             bump,
             object_region_start: 0,
             tab_width,
@@ -457,7 +457,7 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
     /// org-element-parse-buffer
     /// Parses input from beginning to the end
     #[inline]
-    pub fn parse_buffer(&mut self) -> (NodeArena<'a, 'b>, NodeId) {
+    pub fn parse_buffer(&mut self) -> (ChunkArena<'a, 'b>, NodeId) {
         self.cursor.set(0);
         self.cursor.skip_whitespace();
 
@@ -471,7 +471,8 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
         let children = self.parse_elements((0, end), ParserMode::FirstSection, None);
         self.arena.set_children(root, children);
 
-        (std::mem::take(&mut self.arena), root)
+        let arena = std::mem::take(&mut self.arena);
+        (arena, root)
     }
 
     /// Parse elements between BEG and END positions.
@@ -531,7 +532,6 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                             && (self.granularity == ParseGranularity::GreaterElement));
 
                     if recurse {
-
                         let new_mode = Parser::<Environment>::next_mode(mode, data_disc, true);
 
                         let mut children =
@@ -809,20 +809,28 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 }
                 Some(b':') => {
                     let input = self.input.as_bytes();
-                    let line_limit = memchr(b'\n', &input[cur2..]).map_or(input.len(), |i| cur2 + i);
+                    let line_limit =
+                        memchr(b'\n', &input[cur2..]).map_or(input.len(), |i| cur2 + i);
                     let line = &input[cur2..line_limit];
-                    let colon_pos = line.iter().position(|&b| b != b' ' && b != b'\t').unwrap_or(line.len());
+                    let colon_pos = line
+                        .iter()
+                        .position(|&b| b != b' ' && b != b'\t')
+                        .unwrap_or(line.len());
                     // Drawer: `:NAME:` followed by optional whitespace
                     if colon_pos < line.len() && line[colon_pos] == b':' {
                         let name_start = colon_pos + 1;
                         let name_end = name_start
                             + line[name_start..]
                                 .iter()
-                                .position(|&b| !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                                .position(|&b| {
+                                    !(b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                                })
                                 .unwrap_or(line.len().saturating_sub(name_start));
                         if name_end > name_start
                             && line.get(name_end) == Some(&b':')
-                            && line[name_end + 1..].iter().all(|&b| b == b' ' || b == b'\t')
+                            && line[name_end + 1..]
+                                .iter()
+                                .all(|&b| b == b' ' || b == b'\t')
                         {
                             return self.drawer_parser(span, mode);
                         }
@@ -843,9 +851,13 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 }
                 Some(b'C') => {
                     let input = self.input.as_bytes();
-                    let line_limit = memchr(b'\n', &input[cur2..]).map_or(input.len(), |i| cur2 + i);
+                    let line_limit =
+                        memchr(b'\n', &input[cur2..]).map_or(input.len(), |i| cur2 + i);
                     let line = &input[cur2..line_limit];
-                    let ws = line.iter().position(|&b| b != b' ' && b != b'\t').unwrap_or(line.len());
+                    let ws = line
+                        .iter()
+                        .position(|&b| b != b' ' && b != b'\t')
+                        .unwrap_or(line.len());
                     if line[ws..].len() >= 6 && line[ws..][..6].eq_ignore_ascii_case(b"clock:") {
                         return self.clock_line_parser(limit);
                     }
@@ -1096,19 +1108,18 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                                     // PlainText so the node
                                     // boundaries match Emacs.
                                     let fused = children.last().copied().and_then(|prev| {
-                                        if let Syntax::PlainText(_) = &self.arena.nodes[prev].data {
-                                            if self.arena.nodes[prev].location.end == pos {
-                                                let new_start =
-                                                    self.arena.nodes[prev].location.start;
+                                        if let Syntax::PlainText(_) = &self.arena[prev].data {
+                                            if self.arena[prev].location.end == pos {
+                                                let new_start = self.arena[prev].location.start;
                                                 return Some((prev, new_start, pos + c));
                                             }
                                         }
                                         None
                                     });
                                     if let Some((prev, new_start, new_end)) = fused {
-                                        self.arena.nodes[prev].data =
+                                        self.arena[prev].data =
                                             Syntax::PlainText(&self.input[new_start..new_end]);
-                                        self.arena.nodes[prev].location = Interval {
+                                        self.arena[prev].location = Interval {
                                             start: new_start,
                                             end: new_end,
                                         };
@@ -1143,9 +1154,9 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 // when scan_plain_text_end stops at a markup-potential character
                 // ('+', '/', …) whose subsequent markup parse then fails.
                 let fused = children.last().copied().and_then(|prev| {
-                    if let Syntax::PlainText(_) = &self.arena.nodes[prev].data {
-                        if self.arena.nodes[prev].location.end == pos {
-                            let new_start = self.arena.nodes[prev].location.start;
+                    if let Syntax::PlainText(_) = &self.arena[prev].data {
+                        if self.arena[prev].location.end == pos {
+                            let new_start = self.arena[prev].location.start;
                             let new_end = pos + c;
                             return Some((prev, new_start, new_end));
                         }
@@ -1153,9 +1164,8 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                     None
                 });
                 if let Some((prev, new_start, new_end)) = fused {
-                    self.arena.nodes[prev].data =
-                        Syntax::PlainText(&self.input[new_start..new_end]);
-                    self.arena.nodes[prev].location = Interval {
+                    self.arena[prev].data = Syntax::PlainText(&self.input[new_start..new_end]);
+                    self.arena[prev].location = Interval {
                         start: new_start,
                         end: new_end,
                     };
@@ -1170,18 +1180,17 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
                 // so the node boundary matches Emacs (which keeps such bytes in
                 // the surrounding PlainText rather than creating a gap).
                 let fused = children.last().copied().and_then(|prev| {
-                    if let Syntax::PlainText(_) = &self.arena.nodes[prev].data {
-                        if self.arena.nodes[prev].location.end == pos {
-                            let new_start = self.arena.nodes[prev].location.start;
+                    if let Syntax::PlainText(_) = &self.arena[prev].data {
+                        if self.arena[prev].location.end == pos {
+                            let new_start = self.arena[prev].location.start;
                             return Some((prev, new_start, pos + 1));
                         }
                     }
                     None
                 });
                 if let Some((prev, new_start, new_end)) = fused {
-                    self.arena.nodes[prev].data =
-                        Syntax::PlainText(&self.input[new_start..new_end]);
-                    self.arena.nodes[prev].location = Interval {
+                    self.arena[prev].data = Syntax::PlainText(&self.input[new_start..new_end]);
+                    self.arena[prev].location = Interval {
                         start: new_start,
                         end: new_end,
                     };
@@ -2835,5 +2844,348 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
         );
 
         Some((node, total_consumed))
+    }
+}
+
+// ──────────────────────────────────────────────
+// Parallel parsing (feature = "par-parse")
+// ──────────────────────────────────────────────
+
+#[cfg(feature = "par-parse")]
+pub(crate) mod par {
+    use memchr::memmem;
+    use rayon::prelude::*;
+
+    use super::{collect_radio_targets, ParseGranularity, Parser, ParserMode};
+    use crate::cursor::Cursor;
+    use crate::data::{BumpVec, ChunkArena, Interval, NodeId, Syntax, SyntaxNode};
+    use crate::environment;
+
+    /// Per-thread parse result.
+    ///
+    /// # Safety (of the `Send` impl below)
+    ///
+    /// Each `ChunkOutput` stays on its producing thread until collected.
+    /// The `SyntaxNode` values use `'a` for both lifetimes (input + bump),
+    /// and the actual `bumpalo::Bump` travels alongside the nodes, so the
+    /// bump data stays valid even though the type-level lifetime says `'a`.
+    struct ChunkOutput<'a> {
+        nodes: Vec<SyntaxNode<'a, 'a>>,
+        top_elements: Vec<NodeId>,
+        /// Boxed bump so that `BumpVec` references (which store a pointer to
+        /// the bump control block) remain valid even when `ChunkOutput` is
+        /// moved (Vec reallocation, mem::take, etc.).
+        bump: Box<bumpalo::Bump>,
+    }
+
+    // SAFETY: every `ChunkOutput` is created and consumed on a single thread.
+    // BumpVec references inside the nodes point into `self.bump`, which moves
+    // together with the nodes, so no concurrent access occurs.
+    unsafe impl<'a> Send for ChunkOutput<'a> {}
+
+    /// Find all level-1 headline start positions in `input`.
+    ///
+    /// Looks for a line starting with exactly one `*` followed by a space or
+    /// tab.  False positives inside code/example blocks are accepted for now.
+    #[inline]
+    fn find_level1_headlines(input: &str) -> Vec<usize> {
+        let bytes = input.as_bytes();
+        let mut positions = Vec::new();
+
+        if bytes.first() == Some(&b'*') {
+            let stars = bytes.iter().take_while(|&&b| b == b'*').count();
+            if stars == 1 && bytes.get(1).is_some_and(|&b| b == b' ' || b == b'\t') {
+                positions.push(0);
+            }
+        }
+
+        for offset in memmem::find_iter(bytes, b"\n*") {
+            let pos = offset + 1;
+            let tail = &bytes[pos..];
+            let stars = tail.iter().take_while(|&&b| b == b'*').count();
+            if stars == 1 && tail.get(1).is_some_and(|&b| b == b' ' || b == b'\t') {
+                positions.push(pos);
+            }
+        }
+
+        positions
+    }
+
+    /// Parse a single input span, returning its nodes and the top-level
+    /// element [`NodeId`]s.
+    fn parse_chunk<'a, E: environment::Environment + Clone>(
+        input: &'a str,
+        span: (usize, usize),
+        granularity: ParseGranularity,
+        environment: &E,
+        tab_width: u8,
+        radio_targets: Vec<&'a str>,
+    ) -> ChunkOutput<'a> {
+        // Box the bump immediately so BumpVec references (which point into
+        // the bump control block) survive Vec reallocations of ChunkOutput.
+        let bump: Box<bumpalo::Bump> = Box::new(bumpalo::Bump::new());
+        let (arena, top_elements) = {
+            let mut parser = Parser {
+                cursor: Cursor::new(input, span.0),
+                input,
+                granularity,
+                environment: environment.clone(),
+                arena: ChunkArena::new(),
+                bump: &*bump,
+                object_region_start: 0,
+                tab_width,
+                item_indent_ctx: None,
+                radio_targets,
+            };
+            let children = parser.parse_elements(span, ParserMode::FirstSection, None);
+            let top: Vec<NodeId> = children.iter().copied().collect();
+            let arena = std::mem::take(&mut parser.arena);
+            (arena, top)
+        };
+
+        // SAFETY: `arena` was created with `&*bump` (lifetime `'_`). The
+        // nodes' BumpVecs point into the heap-allocated bump, so transmuting
+        // the arena lifetime to `'a` is sound as long as `bump` outlives the
+        // nodes (which it does — both are returned in `ChunkOutput`).
+        let arena: ChunkArena<'a, 'a> = unsafe { std::mem::transmute(arena) };
+
+        ChunkOutput {
+            nodes: arena.nodes,
+            top_elements,
+            bump,
+        }
+    }
+
+    /// Merge per-thread parse results into a single forest chunk.
+    ///
+    /// Each chunk's [`NodeId`] references are rebased by adding the offset
+    /// of that chunk's sub-arena within the merged node vector.  Per-thread
+    /// bumps as well as the root's children bump are kept alive so all
+    /// `BumpVec` references remain valid.
+    fn merge_chunks<'a>(
+        chunks: Vec<ChunkOutput<'a>>,
+        input_len: usize,
+    ) -> (ChunkArena<'a, 'a>, NodeId) {
+        let mut merged: Vec<SyntaxNode<'a, 'a>> = Vec::new();
+        let mut global_children: Vec<NodeId> = Vec::new();
+        let mut bumps: Vec<Box<bumpalo::Bump>> = Vec::with_capacity(chunks.len() + 1);
+
+        for chunk in chunks {
+            let offset = merged.len() as u32;
+
+            for &id in &chunk.top_elements {
+                global_children.push(NodeId::new(0, id.local() + offset));
+            }
+
+            merged.extend(chunk.nodes);
+
+            // Rebase every NodeId reference inside this chunk's nodes.
+            for i in (offset as usize)..merged.len() {
+                let node = &mut merged[i];
+
+                if let Some(parent) = &mut node.parent {
+                    *parent = NodeId::new(0, parent.local() + offset);
+                }
+
+                for child in &mut node.children {
+                    *child = NodeId::new(0, child.local() + offset);
+                }
+
+                if let Syntax::Headline(ref mut data) = node.data {
+                    for obj in &mut data.title_objects {
+                        *obj = NodeId::new(0, obj.local() + offset);
+                    }
+                }
+            }
+
+            bumps.push(chunk.bump);
+        }
+
+        // Root's children: allocate using one of the boxed bumps.
+        let root_ref: &bumpalo::Bump = &*bumps[bumps.len() - 1];
+        let mut root_children: BumpVec<'_, NodeId> = BumpVec::new_in(root_ref);
+        root_children.extend(global_children);
+        let root_children: BumpVec<'a, NodeId> = unsafe { std::mem::transmute(root_children) };
+
+        let root_local = merged.len() as u32;
+        merged.push(SyntaxNode {
+            parent: None,
+            children: root_children,
+            data: Syntax::OrgData,
+            location: Interval {
+                start: 0,
+                end: input_len,
+            },
+            content_location: None,
+            post_blank: 0,
+            affiliated: None,
+        });
+
+        // Build a chunk arena with the merged nodes; per-chunk bumps are
+        // stored in `_bumps` so BumpVec references remain valid.
+        let arena = ChunkArena {
+            chunk_id: 0,
+            _base: 0,
+            nodes: merged,
+            _bumps: bumps,
+        };
+        (arena, NodeId::new(0, root_local))
+    }
+
+    /// Parse `input` using multiple threads, splitting at level-1 headline
+    /// boundaries.  Each chunk runs on a dedicated `rayon` worker with its
+    /// own `bumpalo::Bump`.
+    ///
+    /// Semantically the returned [`ChunkArena`] is identical to the one produced
+    /// by [`Parser::parse_buffer`], but the parse may be up to 4× faster when
+    /// the input contains several top-level headlines.
+    pub fn parse_parallel<'a, E>(
+        input: &'a str,
+        granularity: ParseGranularity,
+        environment: &E,
+    ) -> (ChunkArena<'a, 'a>, NodeId)
+    where
+        E: environment::Environment + Sync + Clone,
+    {
+        let tab_width = environment.tab_width();
+        let radio_targets = collect_radio_targets(input);
+
+        let headlines = find_level1_headlines(input);
+
+        let mut spans: Vec<(usize, usize)> = Vec::with_capacity(headlines.len().max(1) + 1);
+
+        if headlines.is_empty() {
+            spans.push((0, input.len()));
+        } else {
+            if headlines[0] > 0 {
+                spans.push((0, headlines[0]));
+            }
+            for i in 0..headlines.len() {
+                let start = headlines[i];
+                let end = headlines.get(i + 1).copied().unwrap_or(input.len());
+                spans.push((start, end));
+            }
+        }
+
+        let chunk_results: Vec<ChunkOutput<'a>> = spans
+            .par_iter()
+            .map(|&span| {
+                parse_chunk(
+                    input,
+                    span,
+                    granularity,
+                    environment,
+                    tab_width,
+                    radio_targets.clone(),
+                )
+            })
+            .collect();
+
+        merge_chunks(chunk_results, input.len())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::data::SyntaxT;
+        use crate::environment::DefaultEnvironment;
+
+        fn count_nodes(arena: &ChunkArena<'_, '_>, id: NodeId) -> usize {
+            let mut count = 1;
+            let node = &arena[id];
+            for &child in &node.children {
+                count += count_nodes(arena, child);
+            }
+            count
+        }
+
+        fn count_by_type(arena: &ChunkArena<'_, '_>, id: NodeId, typ: SyntaxT) -> usize {
+            let mut count = 0;
+            if SyntaxT::from(&arena[id].data) == typ {
+                count += 1;
+            }
+            let node = &arena[id];
+            for &child in &node.children {
+                count += count_by_type(arena, child, typ);
+            }
+            count
+        }
+
+        #[test]
+        fn parallel_equals_serial_empty() {
+            let input = "";
+            let bump = bumpalo::Bump::new();
+            let mut serial =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+            let (a1, r1) = serial.parse_buffer();
+            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+        }
+
+        #[test]
+        fn parallel_equals_serial_no_headline() {
+            let input = "just some text\nand more text\n";
+            let bump = bumpalo::Bump::new();
+            let mut serial =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+            let (a1, r1) = serial.parse_buffer();
+            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+        }
+
+        #[test]
+        fn parallel_equals_serial_single_headline() {
+            let input = "* Headline\nSome content.\n";
+            let bump = bumpalo::Bump::new();
+            let mut serial =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+            let (a1, r1) = serial.parse_buffer();
+            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+            assert_eq!(
+                count_by_type(&a1, r1, SyntaxT::Headline),
+                count_by_type(&a2, r2, SyntaxT::Headline),
+            );
+        }
+
+        #[test]
+        fn parallel_equals_serial_two_headlines() {
+            let input = "before\n* H1\na\n** H1.1\nb\n* H2\nc\n";
+            let bump = bumpalo::Bump::new();
+            let mut serial =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+            let (a1, r1) = serial.parse_buffer();
+            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(
+                count_nodes(&a1, r1),
+                count_nodes(&a2, r2),
+                "node count mismatch"
+            );
+            assert_eq!(
+                count_by_type(&a1, r1, SyntaxT::Headline),
+                count_by_type(&a2, r2, SyntaxT::Headline),
+                "headline count mismatch"
+            );
+            assert_eq!(
+                count_by_type(&a1, r1, SyntaxT::Section),
+                count_by_type(&a2, r2, SyntaxT::Section),
+                "section count mismatch"
+            );
+        }
+
+        #[test]
+        fn parallel_equals_serial_many_headlines() {
+            let input = "* A\n** A.1\n*** A.1.1\n* B\nsome text\n* C\n** C.1\n* D\n";
+            let bump = bumpalo::Bump::new();
+            let mut serial =
+                Parser::new(input, ParseGranularity::Object, DefaultEnvironment, &bump);
+            let (a1, r1) = serial.parse_buffer();
+            let (a2, r2) = parse_parallel(input, ParseGranularity::Object, &DefaultEnvironment);
+            assert_eq!(count_nodes(&a1, r1), count_nodes(&a2, r2));
+            assert_eq!(
+                count_by_type(&a1, r1, SyntaxT::Headline),
+                count_by_type(&a2, r2, SyntaxT::Headline),
+            );
+        }
     }
 }

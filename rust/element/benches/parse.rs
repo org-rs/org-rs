@@ -220,6 +220,8 @@ fn bench_list_heavy(c: &mut Criterion) {
 /// Parse once outside the loop, then repeatedly walk every node in the tree.
 /// Isolates the `Nodes` iterator cost from parsing cost.
 fn bench_traverse(c: &mut Criterion) {
+    use org_element::data::Forest;
+
     let mut group = c.benchmark_group("traverse");
     group.sample_size(100);
 
@@ -228,10 +230,11 @@ fn bench_traverse(c: &mut Criterion) {
         let bump = Bump::new();
         let mut parser = Parser::new(&corpus, ParseGranularity::Object, DefaultEnvironment, &bump);
         let (arena, root) = parser.parse_buffer();
+        let forest = Forest::from_chunks(vec![arena], root);
 
         group.bench_function(label, |b| {
             b.iter(|| {
-                let count: usize = arena.nodes(black_box(root)).count();
+                let count: usize = forest.nodes().count();
                 black_box(count)
             })
         });

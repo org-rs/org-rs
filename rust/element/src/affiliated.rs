@@ -310,7 +310,10 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             let bytes = self.input.as_bytes();
             let cur = self.cursor.pos();
             let line_end = memchr(b'\n', &bytes[cur..]).map_or(bytes.len(), |i| cur + i);
-            if bytes[cur..line_end].iter().all(|&b| b == b' ' || b == b'\t') {
+            if bytes[cur..line_end]
+                .iter()
+                .all(|&b| b == b' ' || b == b'\t')
+            {
                 self.cursor.set(origin);
                 return ElementSpan::new((origin, limit)).build();
             }
@@ -334,10 +337,10 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
 mod test {
     use super::REGEX_AFFILIATED;
     use crate::affiliated::DualVal;
-use crate::cursor::Cursor;
-use crate::data::StringOrObject;
-use crate::environment::DefaultEnvironment;
-use crate::parser::{ParseGranularity, Parser};
+    use crate::cursor::Cursor;
+    use crate::data::StringOrObject;
+    use crate::environment::DefaultEnvironment;
+    use crate::parser::{ParseGranularity, Parser};
 
     #[test]
     fn test_re() {

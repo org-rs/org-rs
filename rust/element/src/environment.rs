@@ -61,6 +61,7 @@ pub const ORG_DEFAULT_LINK_TYPES: &[&str] = &[
 /// First letters of [`ORG_DEFAULT_LINK_TYPES`].
 pub const ORG_DEFAULT_LINK_START_BYTES: &[u8] = b"efhimns";
 
+#[derive(Clone)]
 pub struct DefaultEnvironment;
 
 impl Environment for DefaultEnvironment {}
@@ -69,6 +70,7 @@ impl Environment for DefaultEnvironment {}
 /// ([`Environment::emacs_compliance`] returns `true`). Used by the corpus
 /// oracle comparison so org-rs is measured against Emacs `org-element`
 /// behaviour exactly, quirks included.
+#[derive(Clone)]
 pub struct ComplianceEnvironment;
 
 impl Environment for ComplianceEnvironment {

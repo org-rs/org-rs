@@ -20,6 +20,8 @@ extern crate regex;
 
 #[macro_use]
 pub mod parser;
+#[cfg(feature = "par-parse")]
+pub use crate::parser::par::parse_parallel;
 pub mod affiliated;
 pub mod babel;
 pub mod blocks;
@@ -61,7 +63,8 @@ pub mod prelude {
         StatisticsCookieData, StringOrObject, TimeUnit, TimestampData, TimestampType, WarningType,
     };
     pub use crate::data::{
-        Interval, NodeArena, Nodes, Syntax, SyntaxNode, SyntaxNodeBuilder, SyntaxT,
+        ChunkArena, Forest, Interval, NodeArena, Nodes, Syntax, SyntaxNode, SyntaxNodeBuilder,
+        SyntaxT,
     };
     pub use crate::environment::{ComplianceEnvironment, DefaultEnvironment, Environment};
     pub use crate::headline::{
@@ -71,6 +74,8 @@ pub mod prelude {
     pub use crate::latex::LatexEnvironmentData;
     pub use crate::list::{CheckBox, ItemData, ListItem, ListKind, ListStruct, PlainListData};
     pub use crate::markup::FootnoteDefinitionData;
+    #[cfg(feature = "par-parse")]
+    pub use crate::parser::par::parse_parallel;
     pub use crate::parser::{ParseGranularity, Parser, ParserMode};
     pub use crate::table::TableRowType;
     pub use bumpalo;

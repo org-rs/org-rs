@@ -940,6 +940,9 @@ struct BenchResult {
     /// Best observed org-rs parse time (single iteration).
     rust: Duration,
     rust_iters: usize,
+    /// Best observed org-rs parallel parse time, if `par-parse` feature is enabled.
+    rust_par: Option<Duration>,
+    rust_par_iters: Option<usize>,
     /// Mean emacs `org-element-parse-buffer` time, if emacs was run.
     emacs: Option<Duration>,
 }
@@ -973,6 +976,35 @@ fn bench_rust(input: &str) -> (Duration, usize) {
             &bump,
         );
         let (_arena, _root) = p.parse_buffer();
+        let dt = t0.elapsed();
+        if dt < best {
+            best = dt;
+        }
+        iters += 1;
+    }
+    (best, iters)
+}
+
+/// Time org-rs parallel parsing of `input` over a short budget.
+#[cfg(feature = "par-parse")]
+fn bench_rust_par(input: &str) -> (Duration, usize) {
+    use org_element::environment::ComplianceEnvironment;
+
+    // Warm up.
+    {
+        let (arena, _root) =
+            org_element::parse_parallel(input, ParseGranularity::Object, &ComplianceEnvironment);
+        drop(arena);
+    }
+
+    let budget = Duration::from_millis(250);
+    let start = Instant::now();
+    let mut best = Duration::MAX;
+    let mut iters = 0usize;
+    while start.elapsed() < budget || iters < 16 {
+        let t0 = Instant::now();
+        let (_arena, _root) =
+            org_element::parse_parallel(input, ParseGranularity::Object, &ComplianceEnvironment);
         let dt = t0.elapsed();
         if dt < best {
             best = dt;
@@ -1030,7 +1062,7 @@ fn fmt_ms(d: Duration) -> String {
 }
 
 /// Run benchmark mode over `org_files`, printing a comparison table.
-fn run_benchmark(org_files: &[PathBuf], use_emacs: bool) {
+fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool) {
     let n = org_files.len();
     if n == 0 {
         eprintln!("no files to benchmark");
@@ -1072,6 +1104,20 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool) {
         };
 
         let (rust, rust_iters) = bench_rust(&input);
+        let (rust_par, rust_par_iters) = if parallel {
+            #[cfg(feature = "par-parse")]
+            {
+                let (t, n) = bench_rust_par(&input);
+                (Some(t), Some(n))
+            }
+            #[cfg(not(feature = "par-parse"))]
+            {
+                let _ = &input;
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
         let emacs = if use_emacs {
             bench_emacs(path, EMACS_BENCH_ITERS)
         } else {
@@ -1083,6 +1129,8 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool) {
             bytes: input.len(),
             rust,
             rust_iters,
+            rust_par,
+            rust_par_iters,
             emacs,
         });
     }
@@ -1098,22 +1146,45 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool) {
         .unwrap_or(4)
         .max(4);
 
-    println!(
-        "{:<nw$}  {:>9}  {:>12}  {:>13}  {:>9}",
-        "FILE",
-        "SIZE",
-        "org-rs",
-        "emacs",
-        "speedup",
-        nw = name_w,
-    );
-    println!("{}", "-".repeat(name_w + 2 + 9 + 2 + 12 + 2 + 13 + 2 + 9));
+    let has_par = results.iter().any(|r| r.rust_par.is_some());
+
+    let (col_head, col_sep) = if has_par {
+        (
+            format!(
+                "{:<nw$}  {:>9}  {:>12}  {:>12}  {:>13}  {:>9}  {:>9}",
+                "FILE",
+                "SIZE",
+                "org-rs",
+                "par-rs",
+                "emacs",
+                "s-speedup",
+                "p-speedup",
+                nw = name_w,
+            ),
+            "-".repeat(name_w + 2 + 9 + 2 + 12 + 2 + 12 + 2 + 13 + 2 + 9 + 2 + 9),
+        )
+    } else {
+        (
+            format!(
+                "{:<nw$}  {:>9}  {:>12}  {:>13}  {:>9}",
+                "FILE",
+                "SIZE",
+                "org-rs",
+                "emacs",
+                "speedup",
+                nw = name_w,
+            ),
+            "-".repeat(name_w + 2 + 9 + 2 + 12 + 2 + 13 + 2 + 9),
+        )
+    };
+    println!("{col_head}");
+    println!("{col_sep}");
 
     let mut total_bytes = 0usize;
     let mut total_rust = Duration::ZERO;
+    let mut total_rust_par = Duration::ZERO;
     let mut total_emacs = Duration::ZERO;
     let mut emacs_files = 0usize;
-
     for r in &results {
         total_bytes += r.bytes;
         total_rust += r.rust;
@@ -1126,18 +1197,45 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool) {
             }
             None => ("-".to_string(), "-".to_string()),
         };
-        println!(
-            "{:<nw$}  {:>9}  {:>12}  {:>13}  {:>9}",
-            r.name,
-            fmt_size(r.bytes),
-            fmt_ms(r.rust),
-            emacs_str,
-            speedup_str,
-            nw = name_w,
-        );
+
+        if has_par {
+            let (par_str, par_speedup_str) = match r.rust_par {
+                Some(par) => {
+                    total_rust_par += par;
+                    let ps = match r.emacs {
+                        Some(e) => e.as_secs_f64() / par.as_secs_f64().max(f64::MIN_POSITIVE),
+                        None => r.rust.as_secs_f64() / par.as_secs_f64().max(f64::MIN_POSITIVE),
+                    };
+                    (fmt_ms(par), format!("{ps:.1}x"))
+                }
+                None => ("-".to_string(), "-".to_string()),
+            };
+            println!(
+                "{:<nw$}  {:>9}  {:>12}  {:>12}  {:>13}  {:>9}  {:>9}",
+                r.name,
+                fmt_size(r.bytes),
+                fmt_ms(r.rust),
+                par_str,
+                emacs_str,
+                speedup_str,
+                par_speedup_str,
+                nw = name_w,
+            );
+        } else {
+            println!(
+                "{:<nw$}  {:>9}  {:>12}  {:>13}  {:>9}",
+                r.name,
+                fmt_size(r.bytes),
+                fmt_ms(r.rust),
+                emacs_str,
+                speedup_str,
+                nw = name_w,
+            );
+        }
     }
 
-    println!("{}", "-".repeat(name_w + 2 + 9 + 2 + 12 + 2 + 13 + 2 + 9));
+    println!("{col_sep}");
+
     let total_speedup = if emacs_files > 0 && total_rust > Duration::ZERO {
         format!(
             "{:.1}x",
@@ -1151,20 +1249,63 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool) {
     } else {
         "-".to_string()
     };
-    println!(
-        "{:<nw$}  {:>9}  {:>12}  {:>13}  {:>9}",
-        "TOTAL",
-        fmt_size(total_bytes),
-        fmt_ms(total_rust),
-        total_emacs_str,
-        total_speedup,
-        nw = name_w,
-    );
+
+    if has_par {
+        let total_par_speedup = if emacs_files > 0 && total_rust_par > Duration::ZERO {
+            format!(
+                "{:.1}x",
+                total_emacs.as_secs_f64() / total_rust_par.as_secs_f64()
+            )
+        } else if total_rust_par > Duration::ZERO {
+            format!(
+                "{:.1}x",
+                total_rust.as_secs_f64() / total_rust_par.as_secs_f64()
+            )
+        } else {
+            "-".to_string()
+        };
+        println!(
+            "{:<nw$}  {:>9}  {:>12}  {:>12}  {:>13}  {:>9}  {:>9}",
+            "TOTAL",
+            fmt_size(total_bytes),
+            fmt_ms(total_rust),
+            fmt_ms(total_rust_par),
+            total_emacs_str,
+            total_speedup,
+            total_par_speedup,
+            nw = name_w,
+        );
+    } else {
+        println!(
+            "{:<nw$}  {:>9}  {:>12}  {:>13}  {:>9}",
+            "TOTAL",
+            fmt_size(total_bytes),
+            fmt_ms(total_rust),
+            total_emacs_str,
+            total_speedup,
+            nw = name_w,
+        );
+    }
 
     if total_rust > Duration::ZERO {
         let mbps = (total_bytes as f64 / (1024.0 * 1024.0)) / total_rust.as_secs_f64();
         let min_iters = results.iter().map(|r| r.rust_iters).min().unwrap_or(0);
-        println!("\norg-rs throughput: {mbps:.1} MB/s (best of >={min_iters} iterations/file)");
+        print!(
+            "\norg-rs serial throughput: {mbps:.1} MB/s (best of >={min_iters} iterations/file)"
+        );
+    }
+    if has_par && total_rust_par > Duration::ZERO {
+        let mbps = (total_bytes as f64 / (1024.0 * 1024.0)) / total_rust_par.as_secs_f64();
+        let min_iters = results
+            .iter()
+            .filter_map(|r| r.rust_par_iters)
+            .min()
+            .unwrap_or(0);
+        println!(
+            "\norg-rs parallel throughput: {mbps:.1} MB/s (best of >={min_iters} iterations/file)"
+        );
+    } else if total_rust > Duration::ZERO {
+        println!();
     }
     if use_emacs && emacs_files < results.len() {
         eprintln!(
@@ -1215,6 +1356,8 @@ Options:
   --benchmark           Skip discrepancy analysis; instead measure and compare
                         parse performance (org-rs vs emacs org-element) over the
                         selected files.  Runs sequentially for stable timing.
+  --parallel            In --benchmark mode, also benchmark the parallel parser
+                        (requires the `par-parse` feature).
   --no-emacs            In --benchmark mode, time org-rs only (no emacs).
   --no-cache            Do not read or write the on-disk oracle cache.
 
@@ -1247,6 +1390,7 @@ fn main() {
     let mut benchmark = false;
     let mut no_cache = false;
     let mut no_emacs = false;
+    let mut parallel = false;
     let mut add_to_corpus = false;
 
     {
@@ -1346,6 +1490,9 @@ fn main() {
                 }
                 "--no-emacs" => {
                     no_emacs = true;
+                }
+                "--parallel" => {
+                    parallel = true;
                 }
                 "-a" | "--add" => {
                     add_to_corpus = true;
@@ -1471,7 +1618,7 @@ fn main() {
     // Benchmark mode: skip discrepancy analysis entirely and just compare
     // parse performance.  Runs sequentially for accurate timing.
     if benchmark {
-        run_benchmark(&org_files, !no_emacs);
+        run_benchmark(&org_files, !no_emacs, parallel);
         return;
     }
 

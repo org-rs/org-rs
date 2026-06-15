@@ -28,11 +28,40 @@ use crate::{
     table::TableRowType,
 };
 use memchr::memchr;
-use std::num::NonZeroUsize;
+use std::num::NonZeroU64;
 
 pub use bumpalo::collections::Vec as BumpVec;
 
-pub type NodeId = usize;
+/// A packed node identifier combining chunk index (upper 32 bits) and
+/// local index + 1 (lower 32 bits).  The +1 encoding ensures the value is
+/// always non-zero, preserving the `NonZeroU64` niche for `Option<NodeId>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeId(NonZeroU64);
+
+impl NodeId {
+    /// Create a `NodeId` from a chunk index and a local node index.
+    ///
+    /// `local` is the 0-based position within the chunk's node vector.
+    /// The stored representation adds 1 to `local` so the resulting
+    /// `NonZeroU64` is never zero.
+    #[inline]
+    pub fn new(chunk: u32, local: u32) -> Self {
+        let raw = ((chunk as u64) << 32) | (local as u64 + 1);
+        NodeId(unsafe { NonZeroU64::new_unchecked(raw) })
+    }
+
+    /// Return the chunk index component.
+    #[inline]
+    pub fn chunk(self) -> u32 {
+        (self.0.get() >> 32) as u32
+    }
+
+    /// Return the local node index within its chunk.
+    #[inline]
+    pub fn local(self) -> u32 {
+        (self.0.get() as u32).wrapping_sub(1)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Interval {
@@ -45,10 +74,9 @@ pub struct Interval {
 /// Should be bound to the underlying rope's lifetime
 #[derive(Debug)]
 pub struct SyntaxNode<'a, 'b> {
-    /// Parent node index (base-1) in the arena, or `None` for the root.
-    /// Stores `p + 1` so that `NonZeroUsize`'s niche optimisation fires,
-    /// making `Option<NonZeroUsize>` a single word.
-    pub parent: Option<NonZeroUsize>,
+    /// Parent node in the forest, or `None` for the root.
+    /// Uses the `NonZeroU64` niche so `Option<NodeId>` remains 8 bytes.
+    pub parent: Option<NodeId>,
     /// Child node indices in the arena.
     pub children: BumpVec<'b, NodeId>,
 
@@ -183,26 +211,67 @@ impl<'a, 'b> SyntaxNode<'a, 'b> {
     }
 }
 
-/// An arena that owns all [`SyntaxNode`] values.  Nodes are addressed
-/// by [`NodeId`] (a `usize` index) instead of `Rc` pointers.
+/// Deprecated alias for [`ChunkArena`], provided for backward compatibility
+/// during the transition from the old single-arena architecture.
+pub type NodeArena<'a, 'b> = ChunkArena<'a, 'b>;
+
+/// A self-contained arena for one chunk of the parse forest.
+///
+/// Each chunk owns a contiguous span of the input (at byte offset `_base`)
+/// and a `Vec` of `SyntaxNode` values.  Nodes within a chunk are addressed
+/// by [`NodeId`] whose `chunk` field matches this arena's `chunk_id` and
+/// whose `local` field indexes into `nodes`.
+///
+/// In the serial (single-chunk) path the parser operates directly on a
+/// single `ChunkArena`, giving the same single-index lookup as the old
+/// `NodeArena`.
 #[derive(Debug)]
-pub struct NodeArena<'a, 'b> {
+pub struct ChunkArena<'a, 'b> {
+    pub(crate) chunk_id: u32,
+    pub(crate) _base: usize,
     pub(crate) nodes: Vec<SyntaxNode<'a, 'b>>,
+    /// Boxed bump allocators whose data is referenced by `BumpVec` fields
+    /// inside [`SyntaxNode`] (e.g. `children`, `title_objects`).  Keeping
+    /// them here ensures the heap-allocated bump control blocks stay alive
+    /// for the arena's lifetime.
+    /// In the serial (single-chunk) path this is empty because Parser's
+    /// outer bump keeps everything alive.  In the parallel path it stores
+    /// per-chunk bumps so merged nodes remain valid.
+    pub(crate) _bumps: Vec<Box<bumpalo::Bump>>,
 }
 
-impl<'a, 'b> NodeArena<'a, 'b> {
+impl<'a, 'b> ChunkArena<'a, 'b> {
+    /// Create a new arena with default chunk id 0 and base offset 0
+    /// (the common case for serial parsing).
     #[inline]
     pub fn new() -> Self {
-        NodeArena { nodes: Vec::new() }
+        ChunkArena {
+            chunk_id: 0,
+            _base: 0,
+            nodes: Vec::new(),
+            _bumps: Vec::new(),
+        }
+    }
+
+    /// Create a new arena with an explicit chunk id and base byte offset
+    /// (used by multi-chunk / parallel parsing).
+    #[inline]
+    pub fn with_id(chunk_id: u32, _base: usize) -> Self {
+        ChunkArena {
+            chunk_id,
+            _base,
+            nodes: Vec::new(),
+            _bumps: Vec::new(),
+        }
     }
 
     /// Allocate a leaf node (no children, no parent).
     #[inline]
     pub fn alloc(&mut self, mut node: SyntaxNode<'a, 'b>) -> NodeId {
         node.parent = None;
-        let id = self.nodes.len();
+        let local = self.nodes.len() as u32;
         self.nodes.push(node);
-        id
+        NodeId::new(self.chunk_id, local)
     }
 
     /// Allocate a node with the given children, setting each child's parent.
@@ -212,9 +281,10 @@ impl<'a, 'b> NodeArena<'a, 'b> {
         mut node: SyntaxNode<'a, 'b>,
         children: BumpVec<'b, NodeId>,
     ) -> NodeId {
-        let id = self.nodes.len();
+        let local = self.nodes.len() as u32;
+        let id = NodeId::new(self.chunk_id, local);
         for &child in &children {
-            self.nodes[child].parent = NonZeroUsize::new(id + 1);
+            self.nodes[child.local() as usize].parent = Some(id);
         }
         node.parent = None;
         node.children = children;
@@ -225,57 +295,125 @@ impl<'a, 'b> NodeArena<'a, 'b> {
     /// Replace the children of `parent`, updating parent back-pointers.
     #[inline]
     pub fn set_children(&mut self, parent: NodeId, children: BumpVec<'b, NodeId>) {
+        debug_assert_eq!(parent.chunk(), self.chunk_id);
         for &child in &children {
-            self.nodes[child].parent = NonZeroUsize::new(parent + 1);
+            self.nodes[child.local() as usize].parent = Some(parent);
         }
-        self.nodes[parent].children = children;
+        self.nodes[parent.local() as usize].children = children;
     }
 
     /// Store parsed headline-title objects in `HeadlineData::title_objects`.
-    ///
-    /// Title objects are inline nodes from the headline's secondary string.
-    /// They belong to `:title` in Emacs org-element and must not appear in
-    /// `SyntaxNode::children`, which contains only body content (sections and
-    /// sub-headlines).  This method sets the parent pointer of each object to
-    /// `parent` so arena traversals can still walk up to the headline.
     #[inline]
     pub fn set_title_objects(&mut self, parent: NodeId, objects: BumpVec<'b, NodeId>) {
+        debug_assert_eq!(parent.chunk(), self.chunk_id);
         for &obj in &objects {
-            self.nodes[obj].parent = NonZeroUsize::new(parent + 1);
+            self.nodes[obj.local() as usize].parent = Some(parent);
         }
-        if let Syntax::Headline(ref mut data) = self.nodes[parent].data {
+        if let Syntax::Headline(ref mut data) = self.nodes[parent.local() as usize].data {
             data.title_objects = objects;
         }
     }
 
     #[inline]
     pub fn get(&self, id: NodeId) -> &SyntaxNode<'a, 'b> {
-        &self.nodes[id]
+        &self.nodes[id.local() as usize]
+    }
+}
+
+impl<'a, 'b> Default for ChunkArena<'a, 'b> {
+    #[inline]
+    fn default() -> Self {
+        ChunkArena::new()
+    }
+}
+
+impl<'a, 'b> std::ops::Index<NodeId> for ChunkArena<'a, 'b> {
+    type Output = SyntaxNode<'a, 'b>;
+    #[inline]
+    fn index(&self, id: NodeId) -> &Self::Output {
+        &self.nodes[id.local() as usize]
+    }
+}
+
+impl<'a, 'b> std::ops::IndexMut<NodeId> for ChunkArena<'a, 'b> {
+    #[inline]
+    fn index_mut(&mut self, id: NodeId) -> &mut Self::Output {
+        &mut self.nodes[id.local() as usize]
+    }
+}
+
+/// A forest of chunk arenas, representing a complete parsed document.
+///
+/// Nodes are addressed by [`NodeId`] which packs (chunk, local) into a
+/// single 64-bit value.  For the serial path the forest contains a single
+/// chunk; for parallel parsing each thread produces its own chunk and the
+/// forest collects them all.
+#[derive(Debug)]
+pub struct Forest<'a, 'b> {
+    pub(crate) chunks: Vec<ChunkArena<'a, 'b>>,
+    pub(crate) root: NodeId,
+}
+
+impl<'a, 'b> Forest<'a, 'b> {
+    /// Build a forest from a set of pre-assembled chunk arenas.
+    #[inline]
+    pub fn from_chunks(chunks: Vec<ChunkArena<'a, 'b>>, root: NodeId) -> Self {
+        Forest { chunks, root }
+    }
+
+    /// The root node of the entire document.
+    #[inline]
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// Borrow the chunk arenas.
+    #[inline]
+    pub fn chunks(&self) -> &[ChunkArena<'a, 'b>] {
+        &self.chunks
+    }
+
+    /// Reference to a specific chunk.
+    #[inline]
+    pub fn chunk(&self, id: NodeId) -> &ChunkArena<'a, 'b> {
+        &self.chunks[id.chunk() as usize]
+    }
+
+    /// Mutable reference to a specific chunk (spine pass internal).
+    #[inline]
+    pub fn chunk_mut(&mut self, id: NodeId) -> &mut ChunkArena<'a, 'b> {
+        &mut self.chunks[id.chunk() as usize]
     }
 
     /// Create a pre-order iterator over the subtree rooted at `root`.
     #[inline]
-    pub fn nodes(&self, root: NodeId) -> Nodes<'_, 'a, 'b> {
+    pub fn iter(&self, root: NodeId) -> Nodes<'_, 'a, 'b> {
         Nodes {
-            arena: self,
+            forest: self,
             stack: InlineStack::with_first_entry(0),
             current: root,
         }
     }
-}
 
-impl<'a, 'b> Default for NodeArena<'a, 'b> {
+    /// Iterate over all nodes starting from the forest root.
     #[inline]
-    fn default() -> Self {
-        NodeArena::new()
+    pub fn nodes(&self) -> Nodes<'_, 'a, 'b> {
+        self.iter(self.root)
     }
 }
 
-impl<'a, 'b> std::ops::Index<NodeId> for NodeArena<'a, 'b> {
+impl<'a, 'b> std::ops::Index<NodeId> for Forest<'a, 'b> {
     type Output = SyntaxNode<'a, 'b>;
     #[inline]
     fn index(&self, id: NodeId) -> &Self::Output {
-        &self.nodes[id]
+        &self.chunks[id.chunk() as usize].nodes[id.local() as usize]
+    }
+}
+
+impl<'a, 'b> std::ops::IndexMut<NodeId> for Forest<'a, 'b> {
+    #[inline]
+    fn index_mut(&mut self, id: NodeId) -> &mut Self::Output {
+        &mut self.chunks[id.chunk() as usize].nodes[id.local() as usize]
     }
 }
 
@@ -349,9 +487,9 @@ impl<const N: usize> InlineStack<N> {
     }
 }
 
-/// A pre-order traversal of [`SyntaxNode`] values inside a [`NodeArena`].
+/// A pre-order traversal of [`SyntaxNode`] values inside a [`Forest`].
 pub struct Nodes<'s, 'a, 'b> {
-    arena: &'s NodeArena<'a, 'b>,
+    forest: &'s Forest<'a, 'b>,
     stack: InlineStack<16>,
     current: NodeId,
 }
@@ -368,25 +506,25 @@ impl<'s, 'a, 'b> Iterator for Nodes<'s, 'a, 'b> {
         let saved = self.current;
 
         loop {
-            let n = self.arena.nodes[self.current].children.len();
+            let n = self.forest[self.current].children.len();
             let exhausted = self.stack.last().is_none_or(|idx| idx >= n);
             if !exhausted {
                 break;
             }
             self.stack.pop();
             if self.stack.is_empty() {
-                return Some(&self.arena.nodes[saved]);
+                return Some(&self.forest[saved]);
             }
-            self.current = self.arena.nodes[self.current].parent?.get() - 1;
+            self.current = self.forest[self.current].parent?;
         }
 
         let child_idx = self.stack.last().unwrap();
-        let child = self.arena.nodes[self.current].children[child_idx];
+        let child = self.forest[self.current].children[child_idx];
         *self.stack.last_mut().unwrap() += 1;
         self.stack.push(0);
         self.current = child;
 
-        Some(&self.arena.nodes[saved])
+        Some(&self.forest[saved])
     }
 }
 
@@ -2369,15 +2507,16 @@ mod test {
     #[test]
     fn nodes_iter_with_a_single_element_returns_that_element() {
         let bump = bumpalo::Bump::new();
-        let mut arena = NodeArena::new();
+        let mut arena = ChunkArena::new();
         let root = arena.alloc(SyntaxNode::create_root(&bump));
-        assert_eq!(arena.nodes(root).count(), 1);
+        let forest = Forest::from_chunks(vec![arena], root);
+        assert_eq!(forest.nodes().count(), 1);
     }
 
     #[test]
     fn nodes_iter_with_several_children_return_all() {
         let bump = bumpalo::Bump::new();
-        let mut arena = NodeArena::new();
+        let mut arena = ChunkArena::new();
         let parent = arena.alloc(SyntaxNode::create_root(&bump));
         const NUM_CHILDREN: usize = 4;
         let children: Vec<NodeId> = (0..NUM_CHILDREN)
@@ -2385,7 +2524,8 @@ mod test {
             .collect();
         arena.set_children(parent, BumpVec::from_iter_in(children.clone(), &bump));
 
-        let results: Vec<&SyntaxNode> = arena.nodes(parent).collect();
+        let forest = Forest::from_chunks(vec![arena], parent);
+        let results: Vec<&SyntaxNode> = forest.nodes().collect();
 
         assert_eq!(results.len(), NUM_CHILDREN + 1);
         assert!(matches!(results[0].data, Syntax::OrgData));
@@ -2393,7 +2533,7 @@ mod test {
             let result_node = results[idx + 1];
             assert_eq!(
                 result_node.parent,
-                NonZeroUsize::new(parent + 1),
+                Some(parent),
                 "Parent mismatch at idx {}",
                 idx
             );
@@ -2404,7 +2544,7 @@ mod test {
     #[test]
     fn nodes_iter_with_several_layers_return_all() {
         let bump = bumpalo::Bump::new();
-        let mut arena = NodeArena::new();
+        let mut arena = ChunkArena::new();
         const LEVELS: usize = 4;
         let mut ids: Vec<NodeId> = Vec::new();
         for _ in 0..LEVELS {
@@ -2414,7 +2554,8 @@ mod test {
             arena.set_children(ids[i - 1], BumpVec::from_iter_in([ids[i]], &bump));
         }
 
-        let results: Vec<&SyntaxNode> = arena.nodes(ids[0]).collect();
+        let forest = Forest::from_chunks(vec![arena], ids[0]);
+        let results: Vec<&SyntaxNode> = forest.nodes().collect();
 
         assert_eq!(results.len(), LEVELS);
         for node in results.iter() {
