@@ -30,14 +30,8 @@ pub struct BabelCallData<'a> {
     /// Name of code block being called (string).
     pub call: &'a str,
 
-    /// Header arguments applied to the named code block (string or nil).
-    pub inside_header: Option<&'a str>,
-
     /// Arguments passed to the code block (string or nil).
     pub arguments: Option<&'a str>,
-
-    /// Header arguments applied to the calling instance (string or nil).
-    pub end_header: Option<&'a str>,
 
     /// Raw call, as Org syntax (string).
     pub value: &'a str,
@@ -88,9 +82,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             SyntaxNode::new(
                 Syntax::BabelCall(self.bump.alloc(BabelCallData {
                     call: call_name,
-                    inside_header: None,
                     arguments: None,
-                    end_header: None,
                     value,
                 })),
                 (start, line_end),

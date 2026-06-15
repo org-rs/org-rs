@@ -115,10 +115,7 @@ fn bench_vec_allocation(c: &mut Criterion) {
 
 fn main() {
     let mut c = Criterion::default().configure_from_args();
-    bench_hashtag_dispatch(&mut c);
-    bench_fixed_width(&mut c);
     bench_vec_allocation(&mut c);
-    bench_arena_vec(&mut c);
     c.final_summary();
 }
 

@@ -56,12 +56,6 @@ lazy_static! {
                 ORG_CLOSED_STRING, ORG_DEADLINE_STRING, ORG_SCHEDULED_STRING ))
             .unwrap());
 
-    /// Matches an entire property drawer.
-    pub static ref REGEX_PROPERTY_DRAWER: CachedRegex = CachedRegex::new(
-        Regex::new(
-            r"^[ \t]*:PROPERTIES:[ \t]*\n(?:[ \t]*:\S+:(?: .*)?[ \t]*\n)*?[ \t]*:END:[ \t]*")
-            .unwrap());
-
     pub static ref REGEX_CLOCK_LINE: CachedRegex =
         CachedRegex::new(Regex::new(r"(?i)^[ \t]*clock:").unwrap());
 }

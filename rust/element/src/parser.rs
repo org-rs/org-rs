@@ -1560,11 +1560,9 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
 
                 let raw = &text[..match_end];
                 let link_data = LinkData {
-                    application: None,
                     flags: LinkFlags::new(LinkFormat::Plain, LinkType::Radio),
                     path: target,
                     raw_link: raw,
-                    search_option: None,
                 };
 
                 // Radio links in Emacs store the matched text as inner
@@ -2080,7 +2078,6 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
         }
 
         let call_name = &text[5..i];
-        let inside_header: Option<&'a str> = None;
 
         // Must have '('
         if i >= bytes.len() || bytes[i] != b'(' {
@@ -2121,9 +2118,7 @@ impl<'a, 'b, Environment: environment::Environment> Parser<'a, 'b, Environment> 
             SyntaxNode::new(
                 Syntax::InlineBabelCall(self.bump.alloc(InlineBabelCallData {
                     call: call_name,
-                    inside_header,
                     arguments,
-                    end_header: None,
                     value,
                 })),
                 (start, start + close + post_blank),

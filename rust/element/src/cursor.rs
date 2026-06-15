@@ -210,37 +210,12 @@ impl<'a> Cursor<'a> {
     }
 
     #[inline]
-    pub fn at_or_next<M: Metric>(&mut self) -> Option<usize> {
-        if self.is_boundary::<M>() {
-            Some(self.pos())
-        } else {
-            self.next::<M>()
-        }
-    }
-
-    #[inline]
     pub fn at_or_prev<M: Metric>(&mut self) -> Option<usize> {
         if self.is_boundary::<M>() {
             Some(self.pos())
         } else {
             self.prev::<M>()
         }
-    }
-
-    /// Count the number of boundaries between two points.
-    #[inline]
-    pub fn count_between<M: Metric>(&self, begin: usize, end: usize) -> usize {
-        let mut cur = Cursor { ..*self };
-        cur.set(begin);
-        let mut cnt = 0;
-        if cur.is_boundary::<M>() {
-            cnt += 1;
-        }
-        while cur.pos() < end {
-            cur.next::<M>();
-            cnt += 1;
-        }
-        cnt
     }
 
     /// Skip over space, tabs and newline characters
@@ -254,27 +229,6 @@ impl<'a> Cursor<'a> {
                 _ => break,
             }
         }
-        self.pos
-    }
-
-    /// Skip over space, tabs and newline characters, going backwards
-    /// Cursor position is set before the previous non-whitespace char
-    #[inline]
-    pub fn skip_whitespace_backwards(&mut self) -> usize {
-        let bytes = self.data.as_bytes();
-        // Don't move if current position is a non-whitespace byte.
-        if self.pos < bytes.len() && !matches!(bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r') {
-            return self.pos;
-        }
-        while self.pos > 0 {
-            self.pos -= 1;
-            if !matches!(bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r') {
-                break;
-            }
-        }
-        // The loop may have stopped on a UTF-8 continuation byte (the tail of a
-        // multi-byte character).  Adjust backward to the nearest char boundary.
-        self.set(self.pos);
         self.pos
     }
 
@@ -399,14 +353,6 @@ impl<'a> Cursor<'a> {
     }
 
     #[inline]
-    pub fn char_after(&mut self, offset: usize) -> Option<char> {
-        let pos = self.pos();
-        self.set(offset);
-        let result = self.get_next_char();
-        self.set(pos);
-        result
-    }
-
     /// Checks if current line matches a given regex
     /// This function determines whether the text in
     /// the current buffer directly following cursor matches
@@ -527,108 +473,6 @@ impl<'a> Cursor<'a> {
             LinesMetric::is_boundary(self.data, self.pos)
         }
     }
-
-    /// Search forward from point to str. Sets point to the end of the
-    /// occurence found and returns point. bound is a position in the
-    /// buffer. The match found must not end after that position. If
-    /// None then search to end of the buffer. If count is specified,
-    /// find the countth occurence. If countth occurence is not found
-    /// None is returned. If count is not provided then 1 is used as
-    /// count. Note that searching backward is not supported like it
-    /// is in the elisp equivalent.
-    #[inline]
-    pub fn search_forward(
-        &mut self,
-        str: &str,
-        bound: Option<usize>,
-        count: Option<usize>,
-    ) -> Option<usize> {
-        let count = count.unwrap_or(1);
-
-        let bound = match bound {
-            Some(bound) => bound,
-            _ => self.data.len(),
-        };
-
-        let pos = self.pos();
-        if bound < pos {
-            return None;
-        }
-
-        let mut iter = self.data[pos..].match_indices(str);
-        let mut i = 1;
-        loop {
-            match iter.next() {
-                Some(result) => {
-                    if result.0 + pos + str.len() > bound {
-                        return None;
-                    }
-
-                    if count == i {
-                        self.set(result.0 + pos + str.len());
-                        return Some(result.0 + pos + str.len());
-                    }
-
-                    i += 1;
-                }
-                None => return None,
-            }
-        }
-    }
-
-    /// (re-search-forward REGEXP &optional BOUND NOERROR COUNT)
-    ///
-    /// Search forward from point for regular expression REGEXP.
-    /// Set point to the end of the occurrence found, and return point.
-    /// The optional second argument BOUND is a buffer position that bounds
-    ///   the search.  The match found must not end after that position.  A
-    ///   value of nil means search to the end of the accessible portion of
-    ///   the buffer.
-    #[inline]
-    pub fn re_search_forward(&mut self, re: &Regex, bound: Option<usize>) -> Option<usize> {
-        let end = bound.unwrap_or(self.data.len());
-
-        if end <= self.pos {
-            return None;
-        }
-
-        // Set point to the end of the occurrence found, and return point.
-        match re.find(&self.data[self.pos..end]) {
-            None => None,
-            Some(m) => {
-                self.set(self.pos + m.end());
-                Some(self.pos)
-            }
-        }
-    }
-
-    /// Moves point forward, stopping before a char not in str, or at position limit.
-    #[inline]
-    pub fn skip_chars_forward(&mut self, str: &str, limit: Option<usize>) -> usize {
-        let pos = self.pos();
-        let limit = match limit {
-            Some(lim) => lim,
-            _ => self.data.len(),
-        };
-
-        if pos >= limit {
-            return 0;
-        }
-
-        let mut count = 0;
-        while let Some(c) = self.get_next_char() {
-            if !str.contains(c) {
-                self.get_prev_char();
-                return count;
-            }
-            if count + pos > limit {
-                self.get_prev_char();
-                return count;
-            }
-            count += 1;
-        }
-        count
-    }
 }
 
 /// Given the inital byte of a UTF-8 codepoint, returns the number of
@@ -660,7 +504,6 @@ mod test {
 
     use crate::cursor::BaseMetric;
     use crate::headline::REGEX_HEADLINE_SHORT;
-    use regex::Regex;
 
     #[test]
     fn essentials() {
@@ -678,13 +521,6 @@ mod test {
         // set(12) lands at 11 (adjusted backward from middle of multi-byte char)
         assert_eq!(11, cursor.pos());
         assert!(cursor.is_boundary::<BaseMetric>());
-    }
-
-    #[test]
-    fn count_between() {
-        let input = "\n \n \n";
-        let cursor = Cursor::new(input, 0);
-        assert_eq!(3, cursor.count_between::<LinesMetric>(0, 5));
     }
 
     #[test]
@@ -776,49 +612,11 @@ mod test {
     }
 
     #[test]
-    fn skip_whitespaces_backwards() {
-        let rope = " org-mode \n\t\r";
-        let mut cursor = Cursor::new(rope, rope.len() - 1);
-        cursor.skip_whitespace_backwards();
-        assert_eq!(cursor.get_next_char().unwrap(), 'e');
-
-        let rope2 = "no_whitespace_for_you!";
-        cursor = Cursor::new(rope2, rope2.len() - 1);
-        cursor.skip_whitespace_backwards();
-        assert_eq!(cursor.get_next_char().unwrap(), '!');
-
-        // Skipping all the remaining whitespace results in invalid cursor at the beginning of the rope
-        let rope3 = " ";
-        cursor = Cursor::new(rope3, 1);
-        cursor.skip_whitespace_backwards();
-        assert_eq!(None, cursor.get_prev_char());
-    }
-
-    #[test]
     fn skip_whitespace_odd_count() {
         let rope = "   xyz";
         let mut cursor = Cursor::new(rope, 0);
         cursor.skip_whitespace();
         assert_eq!(cursor.get_next_char().unwrap(), 'x');
-    }
-
-    #[test]
-    fn skip_whitespace_backwards_odd_count() {
-        let rope = "xyz   ";
-        let mut cursor = Cursor::new(rope, rope.len() - 1);
-        cursor.skip_whitespace_backwards();
-        assert_eq!(cursor.get_next_char().unwrap(), 'z');
-    }
-
-    #[test]
-    fn skip_whitespace_backwards_multibyte() {
-        // Multi-byte character "é" (U+00E9, bytes C3 A9) followed by whitespace.
-        // Cursor starts at the space (byte 2). skip_whitespace_backwards must
-        // adjust past the whitespace and land on a valid char boundary.
-        let rope = "é ";
-        let mut cursor = Cursor::new(rope, 2);
-        cursor.skip_whitespace_backwards();
-        assert_eq!(cursor.get_next_char().unwrap(), 'é');
     }
 
     #[test]
@@ -907,49 +705,5 @@ mod test {
         assert!(cursor.is_bol());
         cursor.goto_next_line();
         assert!(cursor.is_bol());
-    }
-
-    #[test]
-    fn search_forward() {
-        let test_str = "onetwothreefouronetwothreeonetwothreeonetwothreefouroneabababa";
-        let mut cursor = Cursor::new(test_str, 0);
-        assert_eq!(cursor.search_forward("one", None, Some(2)), Some(18));
-        assert_eq!(cursor.search_forward("one", None, None), Some(29));
-        cursor.set(0);
-        assert_eq!(cursor.search_forward("threeone", Some(10), None), None); // there is no match before 10th pos
-        assert_eq!(cursor.search_forward("threeone", Some(100), Some(10)), None); // there is not a 10th match so return None
-        assert_eq!(cursor.search_forward("two", None, Some(4)), Some(43));
-        assert_eq!(cursor.pos(), 43);
-        assert_eq!(cursor.search_forward("aba", Some(10), None), None); // bound is before current pos
-        assert_eq!(cursor.pos(), 43);
-        assert_eq!(cursor.search_forward("aba", Some(10000), Some(2)), Some(62));
-        cursor.set(0);
-        assert_eq!(cursor.search_forward("aba", Some(10000), Some(6)), None);
-    }
-
-    #[test]
-    fn skip_chars_forward() {
-        let test_str = "  k\t **hello";
-        let mut cursor = Cursor::new(test_str, 0);
-        assert_eq!(cursor.skip_chars_forward(" ", None), 2);
-        assert_eq!(cursor.pos(), 2);
-        assert_eq!(cursor.skip_chars_forward(" k\t", None), 3);
-        cursor.set(0);
-        assert_eq!(cursor.skip_chars_forward("* k\t", Some(2)), 3);
-    }
-
-    #[test]
-    fn re_search_forward() {
-        let text = "One\nTwo\nThi\nFo4\nFiv\nSix\n7en";
-        let mut cursor = Cursor::new(text, 0);
-
-        let re = Regex::new(r"\d").unwrap();
-        assert_eq!(Some(15), cursor.re_search_forward(&re, None));
-        assert_eq!(15, cursor.pos());
-        assert_eq!(None, cursor.re_search_forward(&re, Some(10)));
-        assert_eq!(15, cursor.pos());
-        assert_eq!(Some(25), cursor.re_search_forward(&re, Some(25)));
-        assert_eq!(None, cursor.re_search_forward(&re, Some(24)));
-        assert_eq!(25, cursor.pos());
     }
 }

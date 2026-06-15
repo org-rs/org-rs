@@ -25,7 +25,7 @@ use crate::{
     latex::LatexEnvironmentData,
     list::{ItemData, PlainListData},
     markup::FootnoteDefinitionData,
-    table::{SpreadsheetCellData, SpreadsheetData, SpreadsheetRowData, TableRowType},
+    table::TableRowType,
 };
 use memchr::memchr;
 use std::num::NonZeroUsize;
@@ -145,25 +145,6 @@ impl<'a, 'b> SyntaxNode<'a, 'b> {
         }
     }
 
-    /// Creates a `SyntaxNode` corosponding to a raw string used as an
-    /// element in elisp.
-    #[inline]
-    pub fn create_raw_at(
-        content: &'a str,
-        interval: Interval,
-        bump: &'b bumpalo::Bump,
-    ) -> SyntaxNode<'a, 'b> {
-        SyntaxNode {
-            parent: None,
-            children: BumpVec::new_in(bump),
-            data: Syntax::PlainText(content),
-            location: interval,
-            content_location: None,
-            post_blank: 0,
-            affiliated: None,
-        }
-    }
-
     /// Create a fallback paragraph node spanning to the end of the current line.
     ///
     /// Used for element parsers that are not yet implemented, so that parsing
@@ -213,35 +194,6 @@ impl<'a, 'b> NodeArena<'a, 'b> {
     #[inline]
     pub fn new() -> Self {
         NodeArena { nodes: Vec::new() }
-    }
-
-    /// Create an arena pre-sized to hold `capacity` nodes.
-    ///
-    /// # When to use
-    ///
-    /// Pre-sizing the arena only pays off when two conditions hold simultaneously:
-    ///
-    /// 1. **The allocation fits within the CPU's L2 cache.**  `SyntaxNode` is
-    ///    large (~88 B+), so `capacity` above roughly `L2_bytes / 88` causes
-    ///    page-fault and TLB pressure that outweighs the savings from avoided
-    ///    Vec doublings.  On a typical 256 KB L2 that ceiling is ~2 900 nodes.
-    ///
-    /// 2. **The parser is long-lived and reused** across many calls, so the
-    ///    upfront cost amortises over many parses.  In the single-shot benchmark
-    ///    pattern (`Parser::new` → `parse_buffer` → drop) even a well-sized
-    ///    pre-allocation regressed performance by ~10–45% depending on corpus
-    ///    size, because the allocation overhead dominated for small inputs and
-    ///    the arena exceeded L2 for large ones.
-    ///
-    /// The `Parser` itself does **not** call this; it lets the arena grow
-    /// naturally via `Vec` doubling, which keeps the live working set small and
-    /// cache-hot throughout the parse.  Call this only from benchmarked, long-
-    /// lived contexts where you have measured a concrete win.
-    #[inline]
-    pub fn with_capacity(capacity: usize) -> Self {
-        NodeArena {
-            nodes: Vec::with_capacity(capacity),
-        }
     }
 
     /// Allocate a leaf node (no children, no parent).
@@ -309,28 +261,6 @@ impl<'a, 'b> NodeArena<'a, 'b> {
             stack: InlineStack::with_first_entry(0),
             current: root,
         }
-    }
-
-    /// Iterate over `(id, headline_byte_offset)` pairs in the subtree
-    /// rooted at `root`.
-    ///
-    /// Yields one entry per headline that carries a `:ID:` node-property
-    /// in its property drawer.  The id string is borrowed from the
-    /// original input text.
-    #[inline]
-    pub fn id_headlines<'s>(
-        &'s self,
-        root: NodeId,
-    ) -> impl Iterator<Item = (&'a str, usize)> + use<'a, 's, 'b> {
-        let mut hl_start = 0usize;
-        self.nodes(root).filter_map(move |node| match &node.data {
-            Syntax::Headline(_) => {
-                hl_start = node.location.start;
-                None
-            }
-            Syntax::NodeProperty(np) if np.key == "ID" => Some((np.value, hl_start)),
-            _ => None,
-        })
     }
 }
 
@@ -491,17 +421,13 @@ pub enum SyntaxT {
     SpecialBlock,
     SrcBlock,
     Table,
-    Spreadsheet,
     TableRow,
-    SpreadsheetRow,
-    SpreadsheetCell,
     VerseBlock,
     Bold,
     Code,
     Citation,
     CitationReference,
     Entity,
-    ExportSnippet,
     FootnoteReference,
     InlineBabelCall,
     InlineSrcBlock,
@@ -555,17 +481,13 @@ impl<'a> From<&'a Syntax<'_, '_>> for SyntaxT {
             Syntax::SpecialBlock(_) => SyntaxT::SpecialBlock,
             Syntax::SrcBlock(_) => SyntaxT::SrcBlock,
             Syntax::Table => SyntaxT::Table,
-            Syntax::Spreadsheet(_) => SyntaxT::Spreadsheet,
             Syntax::TableRow(_) => SyntaxT::TableRow,
-            Syntax::SpreadsheetRow(_) => SyntaxT::SpreadsheetRow,
-            Syntax::SpreadsheetCell(_) => SyntaxT::SpreadsheetCell,
             Syntax::VerseBlock => SyntaxT::VerseBlock,
             Syntax::Bold => SyntaxT::Bold,
             Syntax::Code(_) => SyntaxT::Code,
             Syntax::Citation(_) => SyntaxT::Citation,
             Syntax::CitationReference(_) => SyntaxT::CitationReference,
             Syntax::Entity(_) => SyntaxT::Entity,
-            Syntax::ExportSnippet(_) => SyntaxT::ExportSnippet,
             Syntax::FootnoteReference(_) => SyntaxT::FootnoteReference,
             Syntax::InlineBabelCall(_) => SyntaxT::InlineBabelCall,
             Syntax::InlineSrcBlock(_) => SyntaxT::InlineSrcBlock,
@@ -695,17 +617,8 @@ pub enum Syntax<'a, 'b> {
     /// Greater element — a plain display table with no formula.
     Table,
 
-    /// Greater element — a table with a `#+TBLFM:` formula requiring recalculation.
-    Spreadsheet(&'b mut SpreadsheetData<'a>),
-
     /// Element containing objects — a row inside a [`Syntax::Table`].
     TableRow(TableRowType),
-
-    /// Element — a row inside a [`Syntax::Spreadsheet`].
-    SpreadsheetRow(SpreadsheetRowData),
-
-    /// Object — an individually addressable cell inside a [`Syntax::SpreadsheetRow`].
-    SpreadsheetCell(&'b mut SpreadsheetCellData<'a>),
 
     /// Element containing objects.
     VerseBlock,
@@ -725,9 +638,6 @@ pub enum Syntax<'a, 'b> {
 
     /// Object
     Entity(&'b mut EntityData<'a>),
-
-    /// Object
-    ExportSnippet(&'b mut ExportSnippetData<'a>),
 
     /// Recursive object.
     FootnoteReference(&'b mut FootnoteReferenceData<'a>),
@@ -783,13 +693,6 @@ pub enum Syntax<'a, 'b> {
     PlainText(&'a str),
 }
 
-impl Interval {
-    #[inline]
-    pub fn as_range(self) -> std::ops::Range<usize> {
-        self.start..self.end
-    }
-}
-
 impl From<(usize, usize)> for Interval {
     #[inline]
     fn from((start, end): (usize, usize)) -> Self {
@@ -816,46 +719,6 @@ impl SyntaxT {
                 | Section
                 | SpecialBlock
                 | Table
-                | Spreadsheet
-        )
-    }
-
-    pub fn is_element(self) -> bool {
-        use SyntaxT::*;
-        matches!(
-            self,
-            BabelCall
-                | CenterBlock
-                | Clock
-                | Comment
-                | CommentBlock
-                | DiarySexp
-                | Drawer
-                | DynamicBlock
-                | ExampleBlock
-                | ExportBlock
-                | FixedWidth
-                | FootnoteDefinition
-                | Headline
-                | HorizontalRule
-                | InlineTask
-                | Item
-                | Keyword
-                | LatexEnvironment
-                | NodeProperty
-                | Paragraph
-                | PlainList
-                | Planning
-                | PropertyDrawer
-                | QuoteBlock
-                | Section
-                | SpecialBlock
-                | SrcBlock
-                | Table
-                | Spreadsheet
-                | TableRow
-                | SpreadsheetRow
-                | VerseBlock
         )
     }
 
@@ -866,7 +729,6 @@ impl SyntaxT {
             Bold | Citation
                 | Code
                 | Entity
-                | ExportSnippet
                 | FootnoteReference
                 | InlineBabelCall
                 | InlineSrcBlock
@@ -885,23 +747,6 @@ impl SyntaxT {
                 | Underline
                 | Verbatim
                 | PlainText
-                | SpreadsheetCell
-        )
-    }
-
-    pub fn is_recursive_object(self) -> bool {
-        use SyntaxT::*;
-        matches!(
-            self,
-            Bold | Citation
-                | FootnoteReference
-                | Italic
-                | Link
-                | RadioTarget
-                | StrikeThrough
-                | Script
-                | TableCell
-                | Underline
         )
     }
 
@@ -923,10 +768,6 @@ impl SyntaxT {
                 | TableCell
                 | Underline
         )
-    }
-
-    pub fn is_container(self) -> bool {
-        self.is_greater_element() || self.is_object_container()
     }
 
     /// Corresponds to `defconst org-element-object-restrictions` in org-element.el
@@ -996,7 +837,6 @@ impl SyntaxT {
                 that,
                 Bold | Code
                     | Entity
-                    | ExportSnippet
                     | InlineBabelCall
                     | InlineSrcBlock
                     | Italic
@@ -1016,7 +856,6 @@ impl SyntaxT {
                     | Bold
                     | Code
                     | Entity
-                    | ExportSnippet
                     | InlineBabelCall
                     | InlineSrcBlock
                     | Italic
@@ -1051,7 +890,6 @@ impl SyntaxT {
                     | CitationReference
                     | Code
                     | Entity
-                    | ExportSnippet
                     | FootnoteReference
                     | Italic
                     | LatexFragment
@@ -1110,12 +948,6 @@ impl<'a, 'b> PartialEq for StringOrObject<'a, 'b> {
 
 #[derive(Debug)]
 pub struct ClockData<'a> {
-    /// Clock duration for a closed clock, or nil (string or nil).
-    pub duration: &'a str,
-
-    /// Status of current clock (symbol closed or running).
-    pub status: ClockStatus,
-
     /// Raw clock line value (for simple parsing).
     pub raw: &'a str,
 }
@@ -1123,19 +955,8 @@ pub struct ClockData<'a> {
 impl<'a> ClockData<'a> {
     #[inline]
     pub fn new(raw: &'a str) -> Self {
-        Self {
-            duration: "",
-            status: ClockStatus::Running,
-            raw,
-        }
+        Self { raw }
     }
-}
-
-#[derive(Debug)]
-#[repr(u8)]
-pub enum ClockStatus {
-    Running,
-    Closed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1160,67 +981,16 @@ pub struct PlanningData<'a> {
     pub scheduled: Option<TimestampData<'a>>,
 }
 
-/// Packed bitflags for [`EntityData`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EntityFlags(u8);
-
-impl EntityFlags {
-    const LATEX_MATH_P: u8 = 0b01;
-    const USE_BRACKETS_P: u8 = 0b10;
-
-    #[inline]
-    pub fn new(latex_math_p: bool, use_brackets_p: bool) -> Self {
-        let mut f = 0;
-        if latex_math_p {
-            f |= Self::LATEX_MATH_P;
-        }
-        if use_brackets_p {
-            f |= Self::USE_BRACKETS_P;
-        }
-        EntityFlags(f)
-    }
-
-    #[inline]
-    pub fn latex_math_p(self) -> bool {
-        self.0 & Self::LATEX_MATH_P != 0
-    }
-
-    #[inline]
-    pub fn use_brackets_p(self) -> bool {
-        self.0 & Self::USE_BRACKETS_P != 0
-    }
-}
-
 #[derive(Debug)]
 pub struct EntityData<'a> {
-    /// Entity's ASCII representation (string).
-    pub ascii: &'a str,
-
-    /// Entity's HTML representation (string).
-    pub html: &'a str,
-
-    /// Entity's LaTeX representation (string).
-    pub latex: &'a str,
-
-    /// Packed flags.
-    pub flags: EntityFlags,
-
-    /// Entity's Latin-1 encoding representation (string).
-    pub latin1: &'a str,
-
     /// Entity's name, without backslash nor brackets (string).
     pub name: &'a str,
-
-    /// Entity's UTF-8 encoding representation (string).
-    pub utf_8: &'a str,
 }
 
 impl<'a> EntityData<'a> {
     #[inline]
     pub fn new(name: &'a str) -> Option<Self> {
-        // Common entity names and their properties
-        // This is a basic mapping - full implementation would need all org entities
-        let (ascii, html, latex, latex_math_p, latin1, utf_8) = match name {
+        match name {
             "alpha" => ("\\alpha", "&alpha;", "\\alpha", true, "α", "α"),
             "beta" => ("\\beta", "&beta;", "\\beta", true, "β", "β"),
             "gamma" => ("\\gamma", "&gamma;", "\\gamma", true, "γ", "γ"),
@@ -2078,25 +1848,8 @@ impl<'a> EntityData<'a> {
             _ => return None,
         };
 
-        Some(EntityData {
-            ascii,
-            html,
-            latex,
-            flags: EntityFlags::new(latex_math_p, false),
-            latin1,
-            name,
-            utf_8,
-        })
+        Some(EntityData { name })
     }
-}
-
-#[derive(Debug)]
-pub struct ExportSnippetData<'a> {
-    /// Relative back_end's name (string).
-    pub back_end: &'a str,
-
-    /// Export code (string).
-    pub value: &'a str,
 }
 
 /// Recursive object.
@@ -2115,14 +1868,8 @@ pub struct InlineBabelCallData<'a> {
     ///Name of code block being called (string).
     pub call: &'a str,
 
-    ///Header arguments applied to the named code block (string or nil).
-    pub inside_header: Option<&'a str>,
-
     ///Arguments passed to the code block (string or nil).
     pub arguments: Option<&'a str>,
-
-    ///Header arguments applied to the calling instance (string or nil).
-    pub end_header: Option<&'a str>,
 
     ///Raw call, as Org syntax (string).
     pub value: &'a str,
@@ -2154,7 +1901,6 @@ pub enum LinkFormat {
 pub struct LinkFlags(u8);
 
 impl LinkFlags {
-    const FORMAT_MASK: u8 = 0b00011;
     const TYPE_SHIFT: u8 = 2;
 
     #[inline]
@@ -2176,15 +1922,6 @@ impl LinkFlags {
     }
 
     #[inline]
-    pub fn format(self) -> LinkFormat {
-        match self.0 & Self::FORMAT_MASK {
-            0 => LinkFormat::Plain,
-            1 => LinkFormat::Angle,
-            _ => LinkFormat::Bracket,
-        }
-    }
-
-    #[inline]
     pub fn link_type(self) -> LinkType {
         match self.0 >> Self::TYPE_SHIFT {
             0 => LinkType::Coderef,
@@ -2199,11 +1936,6 @@ impl LinkFlags {
 
 #[derive(Debug)]
 pub struct LinkData<'a> {
-    /// Name of application requested to open the link
-    /// in Emacs (string or nil).
-    /// It only applies to "file" type links.
-    pub application: Option<&'a str>,
-
     /// Packed format + link-type flags.
     pub flags: LinkFlags,
 
@@ -2214,10 +1946,6 @@ pub struct LinkData<'a> {
 
     ///Uninterpreted link part (string).
     pub raw_link: &'a str,
-
-    /// Additional information for file location (string or nil).
-    /// It only applies to "file" type links.
-    pub search_option: Option<&'a str>,
 }
 
 impl<'a> LinkData<'a> {
@@ -2234,11 +1962,9 @@ impl<'a> LinkData<'a> {
             LinkType::Fuzzy
         };
         LinkData {
-            application: None,
             flags: LinkFlags::new(LinkFormat::Plain, link_type),
             path: raw,
             raw_link: raw,
-            search_option: None,
         }
     }
 
@@ -2262,11 +1988,9 @@ impl<'a> LinkData<'a> {
         };
 
         LinkData {
-            application: None,
             flags: LinkFlags::new(LinkFormat::Bracket, link_type),
             path,
             raw_link: raw,
-            search_option: None,
         }
     }
 
@@ -2287,22 +2011,15 @@ impl<'a> LinkData<'a> {
         };
 
         LinkData {
-            application: None,
             flags: LinkFlags::new(LinkFormat::Angle, link_type),
             path,
             raw_link: raw,
-            search_option: None,
         }
     }
 
     #[inline]
     pub fn link_type(&self) -> LinkType {
         self.flags.link_type()
-    }
-
-    #[inline]
-    pub fn raw_link(&self) -> &'a str {
-        self.raw_link
     }
 }
 
@@ -2410,15 +2127,6 @@ impl ScriptFlags {
             ScriptKind::Sup
         } else {
             ScriptKind::Sub
-        }
-    }
-
-    #[inline]
-    pub fn brackets(self) -> Brackets {
-        if self.0 & Self::BRACKETED != 0 {
-            Brackets::Bracketed
-        } else {
-            Brackets::Bare
         }
     }
 }

@@ -183,9 +183,6 @@ pub struct AffiliatedData<'a, 'b> {
     /// No special capabilities
     pub name: Option<&'a str>,
 
-    /// No special capabilities
-    pub plot: Option<&'a str>,
-
     /// DUAL
     pub results: Option<DualVal<&'a str>>,
 
@@ -200,7 +197,6 @@ impl<'a, 'b> Default for AffiliatedData<'a, 'b> {
             caption: vec![],
             header: vec![],
             name: None,
-            plot: None,
             results: None,
             attr: HashMap::new(),
         }
@@ -293,7 +289,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                 }
 
                 "NAME" => output.name = Some(value),
-                "PLOT" => output.plot = Some(value),
+                "PLOT" => {}
                 "HEADER" => output.header.push(value),
                 "ATTR" => {
                     let backend = captures.name("ATTR").unwrap().as_str().to_ascii_uppercase();

@@ -13,8 +13,6 @@
 //    You should have received a copy of the GNU General Public License
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
-use std::fmt;
-
 use crate::cursor::CachedRegex;
 use crate::data::{BumpVec, NodeId};
 use crate::prelude::*;
@@ -24,72 +22,8 @@ use regex::Regex;
 lazy_static! {
     pub static ref REGEX_TABLE_BORDER: CachedRegex =
         CachedRegex::new(Regex::new(r"^[ \t]*\|").unwrap());
-    pub static ref REGEX_TABLE_RULE: Regex = Regex::new(r"^[ \t]*\|-+").unwrap();
-    pub static ref REGEX_TABLE_PRE_BORDER: Regex = Regex::new(r"^[ \t]*($|[^|])").unwrap();
+    static ref REGEX_TABLE_RULE: Regex = Regex::new(r"^[ \t]*\|-+").unwrap();
     static ref REGEX_TBLFM: Regex = Regex::new(r"(?i)^[ \t]*#\+TBLFM:(.*)").unwrap();
-}
-
-/// A 1-based row index in a spreadsheet.  Displays as `@N` (org Calc syntax).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Row(pub usize);
-
-/// A 1-based column index in a spreadsheet.  Displays as `$N` (org Calc syntax).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Col(pub usize);
-
-impl fmt::Display for Row {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "@{}", self.0)
-    }
-}
-
-impl fmt::Display for Col {
-    #[inline]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "${}", self.0)
-    }
-}
-
-impl From<usize> for Row {
-    #[inline]
-    fn from(n: usize) -> Self {
-        Row(n)
-    }
-}
-
-impl From<usize> for Col {
-    #[inline]
-    fn from(n: usize) -> Self {
-        Col(n)
-    }
-}
-
-/// Data for a `#+TBLFM` spreadsheet table.
-#[derive(Debug)]
-pub struct SpreadsheetData<'a> {
-    /// The raw `#+TBLFM:` formula string.
-    pub formula: &'a str,
-    pub row_count: Row,
-    pub col_count: Col,
-}
-
-/// A row inside a [`Syntax::Spreadsheet`].
-#[derive(Debug)]
-pub struct SpreadsheetRowData {
-    /// 1-based data-row index (rule rows do not increment this).
-    pub index: Row,
-    /// `true` for `|---|` separator rows.
-    pub is_rule: bool,
-}
-
-/// A single cell inside a [`Syntax::SpreadsheetRow`].
-#[derive(Debug)]
-pub struct SpreadsheetCellData<'a> {
-    /// Raw cell content (not yet formula-evaluated).
-    pub value: &'a str,
-    pub row: Row,
-    pub col: Col,
 }
 
 #[derive(Debug)]

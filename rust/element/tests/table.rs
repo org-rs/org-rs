@@ -164,20 +164,16 @@ fn tblfm_line_is_absorbed_into_table() {
         .iter()
         .filter(|&&id| matches!(&arena[id].data, Syntax::Table))
         .count();
-    let spreadsheet_count = section_children
-        .iter()
-        .filter(|&&id| matches!(&arena[id].data, Syntax::Spreadsheet(_)))
-        .count();
     let keyword_count = section_children
         .iter()
         .filter(|&&id| matches!(&arena[id].data, Syntax::Keyword(_)))
         .count();
 
     assert_eq!(
-            table_count, 1,
-            "Expected 1 Table node (Emacs absorbs #+TBLFM: into Table), found {} Spreadsheet, {} Keyword",
-            spreadsheet_count, keyword_count
-        );
+        table_count, 1,
+        "Expected 1 Table node (Emacs absorbs #+TBLFM: into Table), found {} Keyword",
+        keyword_count
+    );
 }
 
 #[test]

@@ -27,7 +27,7 @@ pub mod cursor;
 pub mod data;
 pub mod drawer;
 pub mod environment;
-pub mod fixed_width;
+
 pub mod headline;
 pub mod keyword;
 pub mod latex;
@@ -55,11 +55,10 @@ pub mod prelude {
         SrcBlockData,
     };
     pub use crate::data::{
-        Brackets, ClockData, ClockStatus, EntityData, EntityFlags, ExportSnippetData,
-        FootnoteReferenceData, InlineBabelCallData, InlineSrcBlockData, LineNumberingMode,
-        LinkData, LinkFlags, LinkFormat, LinkType, MacroData, PlanningData, RadioTargetData,
-        RepeaterType, ScriptFlags, ScriptKind, StatisticsCookieData, StringOrObject, TimeUnit,
-        TimestampData, TimestampType, WarningType,
+        Brackets, ClockData, EntityData, FootnoteReferenceData, InlineBabelCallData,
+        InlineSrcBlockData, LineNumberingMode, LinkData, LinkFlags, LinkFormat, LinkType,
+        MacroData, PlanningData, RadioTargetData, RepeaterType, ScriptFlags, ScriptKind,
+        StatisticsCookieData, StringOrObject, TimeUnit, TimestampData, TimestampType, WarningType,
     };
     pub use crate::data::{
         Interval, NodeArena, Nodes, Syntax, SyntaxNode, SyntaxNodeBuilder, SyntaxT,
@@ -73,8 +72,6 @@ pub mod prelude {
     pub use crate::list::{CheckBox, ItemData, ListItem, ListKind, ListStruct, PlainListData};
     pub use crate::markup::FootnoteDefinitionData;
     pub use crate::parser::{ParseGranularity, Parser, ParserMode};
-    pub use crate::table::{
-        Col, Row, SpreadsheetCellData, SpreadsheetData, SpreadsheetRowData, TableRowType,
-    };
+    pub use crate::table::TableRowType;
     pub use bumpalo;
 }
