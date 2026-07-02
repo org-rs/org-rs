@@ -58,6 +58,67 @@ pub enum SyntaxT {
     PlainText,
 }
 
+impl std::fmt::Display for SyntaxT {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SyntaxT::OrgData => "OrgData",
+            SyntaxT::BabelCall => "BabelCall",
+            SyntaxT::CenterBlock => "CenterBlock",
+            SyntaxT::Clock => "Clock",
+            SyntaxT::Comment => "Comment",
+            SyntaxT::CommentBlock => "CommentBlock",
+            SyntaxT::DiarySexp => "DiarySexp",
+            SyntaxT::Drawer => "Drawer",
+            SyntaxT::DynamicBlock => "DynamicBlock",
+            SyntaxT::ExampleBlock => "ExampleBlock",
+            SyntaxT::ExportBlock => "ExportBlock",
+            SyntaxT::FixedWidth => "FixedWidth",
+            SyntaxT::FootnoteDefinition => "FootnoteDefinition",
+            SyntaxT::Headline => "Headline",
+            SyntaxT::HorizontalRule => "HorizontalRule",
+            SyntaxT::InlineTask => "InlineTask",
+            SyntaxT::Item => "Item",
+            SyntaxT::Keyword => "Keyword",
+            SyntaxT::LatexEnvironment => "LatexEnvironment",
+            SyntaxT::NodeProperty => "NodeProperty",
+            SyntaxT::Paragraph => "Paragraph",
+            SyntaxT::PlainList => "PlainList",
+            SyntaxT::Planning => "Planning",
+            SyntaxT::PropertyDrawer => "PropertyDrawer",
+            SyntaxT::QuoteBlock => "QuoteBlock",
+            SyntaxT::Section => "Section",
+            SyntaxT::SpecialBlock => "SpecialBlock",
+            SyntaxT::SrcBlock => "SrcBlock",
+            SyntaxT::Table => "Table",
+            SyntaxT::TableRow => "TableRow",
+            SyntaxT::VerseBlock => "VerseBlock",
+            SyntaxT::Bold => "Bold",
+            SyntaxT::Code => "Code",
+            SyntaxT::Citation => "Citation",
+            SyntaxT::CitationReference => "CitationReference",
+            SyntaxT::Entity => "Entity",
+            SyntaxT::FootnoteReference => "FootnoteReference",
+            SyntaxT::InlineBabelCall => "InlineBabelCall",
+            SyntaxT::InlineSrcBlock => "InlineSrcBlock",
+            SyntaxT::Italic => "Italic",
+            SyntaxT::LineBreak => "LineBreak",
+            SyntaxT::LatexFragment => "LatexFragment",
+            SyntaxT::Link => "Link",
+            SyntaxT::Macro => "Macro",
+            SyntaxT::RadioTarget => "RadioTarget",
+            SyntaxT::StatisticsCookie => "StatisticsCookie",
+            SyntaxT::StrikeThrough => "StrikeThrough",
+            SyntaxT::Script => "Script",
+            SyntaxT::TableCell => "TableCell",
+            SyntaxT::Target => "Target",
+            SyntaxT::Timestamp => "Timestamp",
+            SyntaxT::Underline => "Underline",
+            SyntaxT::Verbatim => "Verbatim",
+            SyntaxT::PlainText => "PlainText",
+        })
+    }
+}
+
 impl<'a> From<&'a Syntax<'_, '_>> for SyntaxT {
     #[inline]
     fn from(value: &'a Syntax) -> Self {

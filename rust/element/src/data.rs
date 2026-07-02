@@ -5,7 +5,7 @@ pub mod objects;
 pub mod syntax;
 pub mod types;
 
-pub use arena::{ChunkArena, Forest, NodeArena, Nodes};
+pub use arena::{ChunkArena, Forest, NodeArena, NodeEntries, NodeIds, NodesByType, Nodes, ParseArena, ParseForest};
 pub use bumpalo::collections::Vec as BumpVec;
 pub use entity::EntityData;
 pub use node::{SyntaxNode, SyntaxNodeBuilder};
@@ -56,6 +56,20 @@ impl From<(usize, usize)> for Interval {
     #[inline]
     fn from((start, end): (usize, usize)) -> Self {
         Interval { start, end }
+    }
+}
+
+impl From<Interval> for std::ops::Range<usize> {
+    #[inline]
+    fn from(iv: Interval) -> Self {
+        iv.start..iv.end
+    }
+}
+
+impl From<std::ops::Range<usize>> for Interval {
+    #[inline]
+    fn from(r: std::ops::Range<usize>) -> Self {
+        Interval { start: r.start, end: r.end }
     }
 }
 

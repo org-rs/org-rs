@@ -1,7 +1,13 @@
-use super::{BumpVec, NodeId, Syntax, SyntaxNode};
+use super::{BumpVec, NodeId, Syntax, SyntaxNode, SyntaxT};
 
 /// Deprecated alias for [`ChunkArena`].
 pub type NodeArena<'a, 'b> = ChunkArena<'a, 'b>;
+
+/// Single-lifetime alias for a post-parse arena where `'a == 'b`.
+pub type ParseArena<'a> = ChunkArena<'a, 'a>;
+
+/// Single-lifetime alias for a post-parse forest where `'a == 'b`.
+pub type ParseForest<'a> = Forest<'a, 'a>;
 
 /// A self-contained arena for one chunk of the parse forest.
 #[derive(Debug)]
@@ -138,6 +144,49 @@ impl<'a, 'b> Forest<'a, 'b> {
     pub fn nodes(&self) -> Nodes<'_, 'a, 'b> {
         self.iter(self.root)
     }
+
+    /// Return the source text slice that corresponds to this node's location.
+    #[inline]
+    pub fn text_of(&self, id: NodeId, input: &'a str) -> &'a str {
+        let loc = &self[id].location;
+        &input[loc.start..loc.end]
+    }
+
+    /// Iterator over the direct children of `id`.
+    #[inline]
+    pub fn children_of(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        self[id].children.iter().copied()
+    }
+
+    /// Return the parent of `id`, or `None` for the root node.
+    #[inline]
+    pub fn parent_of(&self, id: NodeId) -> Option<NodeId> {
+        self[id].parent
+    }
+
+    /// Pre-order iterator over all [`NodeId`]s in the forest.
+    #[inline]
+    pub fn node_ids(&self) -> NodeIds<'_, 'a, 'b> {
+        NodeIds { forest: self, stack: vec![self.root] }
+    }
+
+    /// Pre-order iterator over all nodes of the given type.
+    #[inline]
+    pub fn nodes_of_type(&self, ty: SyntaxT) -> NodesByType<'_, 'a, 'b> {
+        NodesByType { forest: self, stack: vec![self.root], ty }
+    }
+
+    /// Pre-order iterator over `(NodeId, &SyntaxNode)` pairs from the root.
+    #[inline]
+    pub fn entries(&self) -> NodeEntries<'_, 'a, 'b> {
+        NodeEntries { forest: self, stack: vec![self.root] }
+    }
+
+    /// Pre-order iterator over `(NodeId, &SyntaxNode)` pairs from `root`.
+    #[inline]
+    pub fn entries_from(&self, root: NodeId) -> NodeEntries<'_, 'a, 'b> {
+        NodeEntries { forest: self, stack: vec![root] }
+    }
 }
 
 impl<'a, 'b> std::ops::Index<NodeId> for Forest<'a, 'b> {
@@ -212,6 +261,71 @@ impl<const N: usize> InlineStack<N> {
         } else {
             self.overflow.last_mut()
         }
+    }
+}
+
+/// A pre-order traversal of [`NodeId`]s inside a [`Forest`], filtered by [`SyntaxT`].
+pub struct NodesByType<'s, 'a, 'b> {
+    forest: &'s Forest<'a, 'b>,
+    stack: Vec<NodeId>,
+    ty: SyntaxT,
+}
+
+impl<'s, 'a, 'b> Iterator for NodesByType<'s, 'a, 'b> {
+    type Item = NodeId;
+
+    #[inline]
+    fn next(&mut self) -> Option<NodeId> {
+        loop {
+            let id = self.stack.pop()?;
+            let node = &self.forest[id];
+            for &child in node.children.iter().rev() {
+                self.stack.push(child);
+            }
+            if SyntaxT::from(&node.data) == self.ty {
+                return Some(id);
+            }
+        }
+    }
+}
+
+/// A pre-order traversal of [`NodeId`] values inside a [`Forest`].
+pub struct NodeIds<'s, 'a, 'b> {
+    forest: &'s Forest<'a, 'b>,
+    stack: Vec<NodeId>,
+}
+
+impl<'s, 'a, 'b> Iterator for NodeIds<'s, 'a, 'b> {
+    type Item = NodeId;
+
+    #[inline]
+    fn next(&mut self) -> Option<NodeId> {
+        let id = self.stack.pop()?;
+        let children = &self.forest[id].children;
+        for &child in children.iter().rev() {
+            self.stack.push(child);
+        }
+        Some(id)
+    }
+}
+
+/// A pre-order traversal of `(NodeId, &SyntaxNode)` pairs inside a [`Forest`].
+pub struct NodeEntries<'s, 'a, 'b> {
+    forest: &'s Forest<'a, 'b>,
+    stack: Vec<NodeId>,
+}
+
+impl<'s, 'a, 'b> Iterator for NodeEntries<'s, 'a, 'b> {
+    type Item = (NodeId, &'s SyntaxNode<'a, 'b>);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let id = self.stack.pop()?;
+        let node = &self.forest[id];
+        for &child in node.children.iter().rev() {
+            self.stack.push(child);
+        }
+        Some((id, node))
     }
 }
 

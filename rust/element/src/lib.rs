@@ -43,6 +43,55 @@ pub mod table;
 #[cfg(feature = "testutils")]
 pub mod testutils;
 
+/// A complete parsed org-mode document with self-owned memory.
+///
+/// Returned by [`parse`].  The `Forest` field is directly accessible for
+/// traversal; the bump allocator is owned internally and lives alongside it.
+pub struct ParsedDoc<'a> {
+    pub input: &'a str,
+    pub forest: data::ParseForest<'a>,
+}
+
+impl<'a> ParsedDoc<'a> {
+    #[inline]
+    pub fn text_of(&self, id: data::NodeId) -> &'a str {
+        self.forest.text_of(id, self.input)
+    }
+}
+
+/// Parse an org-mode document with default settings.
+///
+/// Uses [`ParseGranularity::Object`] (full parse) and [`DefaultEnvironment`].
+/// For custom settings, use [`Parser`] directly with your own bump.
+///
+/// [`ParseGranularity::Object`]: parser::ParseGranularity::Object
+/// [`DefaultEnvironment`]: environment::DefaultEnvironment
+/// [`Parser`]: parser::Parser
+pub fn parse(input: &str) -> ParsedDoc<'_> {
+    parse_with_granularity(input, parser::ParseGranularity::Object)
+}
+
+fn parse_with_granularity(input: &str, granularity: parser::ParseGranularity) -> ParsedDoc<'_> {
+    let bump: Box<bumpalo::Bump> = Box::new(bumpalo::Bump::new());
+    let (arena, root) = {
+        let mut p = parser::Parser::new(input, granularity, environment::DefaultEnvironment, &*bump);
+        p.parse_buffer()
+    };
+    // SAFETY: `bump` is boxed and will be stored in `arena._bumps`, keeping it
+    // alive for as long as the arena.  All node data was allocated in `bump`, so
+    // the borrows remain valid.  This is the same pattern used in `parser::par`.
+    let mut arena: data::ChunkArena<'_, '_> = unsafe { std::mem::transmute(arena) };
+    arena._bumps.push(bump);
+    ParsedDoc { input, forest: data::Forest::from_chunks(vec![arena], root) }
+}
+
+impl<'a> from_input::FromInput<'a> for ParsedDoc<'a> {
+    type Err = std::convert::Infallible;
+    fn from_input(s: &'a str) -> Result<Self, Self::Err> {
+        Ok(parse(s))
+    }
+}
+
 /// Everything a user of this library is likely to need, in one place.
 ///
 /// ```rust,ignore
@@ -64,10 +113,14 @@ pub mod prelude {
         MacroData, PlanningData, RadioTargetData, RepeaterType, ScriptFlags, ScriptKind,
         StatisticsCookieData, StringOrObject, TimeUnit, TimestampData, TimestampType, WarningType,
     };
+    pub use crate::blocks::BlockName;
     pub use crate::data::{
-        ChunkArena, Forest, Interval, NodeArena, Nodes, Syntax, SyntaxNode, SyntaxNodeBuilder,
-        SyntaxT,
+        ChunkArena, Forest, Interval, NodeArena, NodeEntries, NodeId, NodeIds, NodesByType, Nodes,
+        ParseArena, ParseForest, Syntax, SyntaxNode, SyntaxNodeBuilder, SyntaxT,
     };
+    pub use crate::directive::HashDirective;
+    pub use crate::from_input::{FromInput, InputExt};
+    pub use crate::{parse, ParsedDoc};
     pub use crate::environment::{ComplianceEnvironment, DefaultEnvironment, Environment};
     pub use crate::headline::{
         HeadlineData, HeadlineFlags, InlineTaskData, NodePropertyData, Tag, TodoKeyword,
