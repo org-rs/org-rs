@@ -14,14 +14,20 @@
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::affiliated::ElementSpan;
-use crate::cursor::CachedRegex;
 use crate::data::{Interval, NodeId, Syntax, SyntaxNode};
 use crate::parser::Parser;
 use memchr::memchr;
-use regex::Regex;
 
-lazy_static! {
-    pub static ref REGEX_KEYWORD: CachedRegex = CachedRegex::new(Regex::new(r"\+\S+:").unwrap());
+/// `\+\S+:` — bytes at the cursor (after `#`) start a keyword directive.
+/// Matches `+SOMETHING:` where SOMETHING is one or more non-space bytes.
+#[inline]
+pub fn is_keyword(bytes: &[u8]) -> bool {
+    if bytes.first() != Some(&b'+') {
+        return false;
+    }
+    let rest = &bytes[1..];
+    let word_len = rest.iter().take_while(|&&b| b != b' ' && b != b'\t' && b != b'\n' && b != b':').count();
+    word_len > 0 && rest.get(word_len) == Some(&b':')
 }
 
 #[derive(Debug)]
@@ -38,9 +44,6 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
     /// A keyword follows the pattern `#+KEY: VALUE`.  `start` is the
     /// buffer position at the beginning of the first affiliated keyword
     /// (or the keyword itself when there is no affiliation).
-    ///
-    /// Emacs positions `:begin` at the BOL position (including any
-    /// leading whitespace), so `span.span.start` is used as-is.
     #[inline]
     pub fn keyword_parser(&mut self, element_span: ElementSpan<'a, 'b>) -> NodeId {
         let ElementSpan {

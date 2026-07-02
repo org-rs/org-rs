@@ -1,0 +1,257 @@
+use super::{BumpVec, NodeId, Syntax, SyntaxNode};
+
+/// Deprecated alias for [`ChunkArena`].
+pub type NodeArena<'a, 'b> = ChunkArena<'a, 'b>;
+
+/// A self-contained arena for one chunk of the parse forest.
+#[derive(Debug)]
+pub struct ChunkArena<'a, 'b> {
+    pub(crate) chunk_id: u32,
+    pub(crate) _base: usize,
+    pub(crate) nodes: Vec<SyntaxNode<'a, 'b>>,
+    pub(crate) _bumps: Vec<Box<bumpalo::Bump>>,
+}
+
+impl<'a, 'b> ChunkArena<'a, 'b> {
+    #[inline]
+    pub fn new() -> Self {
+        ChunkArena { chunk_id: 0, _base: 0, nodes: Vec::new(), _bumps: Vec::new() }
+    }
+
+    #[inline]
+    pub fn with_id(chunk_id: u32, _base: usize) -> Self {
+        ChunkArena { chunk_id, _base, nodes: Vec::new(), _bumps: Vec::new() }
+    }
+
+    #[inline]
+    pub fn alloc(&mut self, mut node: SyntaxNode<'a, 'b>) -> NodeId {
+        node.parent = None;
+        let local = self.nodes.len() as u32;
+        self.nodes.push(node);
+        NodeId::new(self.chunk_id, local)
+    }
+
+    #[inline]
+    pub fn alloc_with_children(
+        &mut self,
+        mut node: SyntaxNode<'a, 'b>,
+        children: BumpVec<'b, NodeId>,
+    ) -> NodeId {
+        let local = self.nodes.len() as u32;
+        let id = NodeId::new(self.chunk_id, local);
+        for &child in &children {
+            self.nodes[child.local() as usize].parent = Some(id);
+        }
+        node.parent = None;
+        node.children = children;
+        self.nodes.push(node);
+        id
+    }
+
+    #[inline]
+    pub fn set_children(&mut self, parent: NodeId, children: BumpVec<'b, NodeId>) {
+        debug_assert_eq!(parent.chunk(), self.chunk_id);
+        for &child in &children {
+            self.nodes[child.local() as usize].parent = Some(parent);
+        }
+        self.nodes[parent.local() as usize].children = children;
+    }
+
+    #[inline]
+    pub fn set_title_objects(&mut self, parent: NodeId, objects: BumpVec<'b, NodeId>) {
+        debug_assert_eq!(parent.chunk(), self.chunk_id);
+        for &obj in &objects {
+            self.nodes[obj.local() as usize].parent = Some(parent);
+        }
+        if let Syntax::Headline(ref mut data) = self.nodes[parent.local() as usize].data {
+            data.title_objects = objects;
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, id: NodeId) -> &SyntaxNode<'a, 'b> {
+        &self.nodes[id.local() as usize]
+    }
+}
+
+impl<'a, 'b> Default for ChunkArena<'a, 'b> {
+    #[inline]
+    fn default() -> Self {
+        ChunkArena::new()
+    }
+}
+
+impl<'a, 'b> std::ops::Index<NodeId> for ChunkArena<'a, 'b> {
+    type Output = SyntaxNode<'a, 'b>;
+    #[inline]
+    fn index(&self, id: NodeId) -> &Self::Output {
+        &self.nodes[id.local() as usize]
+    }
+}
+
+impl<'a, 'b> std::ops::IndexMut<NodeId> for ChunkArena<'a, 'b> {
+    #[inline]
+    fn index_mut(&mut self, id: NodeId) -> &mut Self::Output {
+        &mut self.nodes[id.local() as usize]
+    }
+}
+
+/// A forest of chunk arenas, representing a complete parsed document.
+#[derive(Debug)]
+pub struct Forest<'a, 'b> {
+    pub(crate) chunks: Vec<ChunkArena<'a, 'b>>,
+    pub(crate) root: NodeId,
+}
+
+impl<'a, 'b> Forest<'a, 'b> {
+    #[inline]
+    pub fn from_chunks(chunks: Vec<ChunkArena<'a, 'b>>, root: NodeId) -> Self {
+        Forest { chunks, root }
+    }
+
+    #[inline]
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    #[inline]
+    pub fn chunks(&self) -> &[ChunkArena<'a, 'b>] {
+        &self.chunks
+    }
+
+    #[inline]
+    pub fn chunk(&self, id: NodeId) -> &ChunkArena<'a, 'b> {
+        &self.chunks[id.chunk() as usize]
+    }
+
+    #[inline]
+    pub fn chunk_mut(&mut self, id: NodeId) -> &mut ChunkArena<'a, 'b> {
+        &mut self.chunks[id.chunk() as usize]
+    }
+
+    #[inline]
+    pub fn iter(&self, root: NodeId) -> Nodes<'_, 'a, 'b> {
+        Nodes { forest: self, stack: InlineStack::with_first_entry(0), current: root }
+    }
+
+    #[inline]
+    pub fn nodes(&self) -> Nodes<'_, 'a, 'b> {
+        self.iter(self.root)
+    }
+}
+
+impl<'a, 'b> std::ops::Index<NodeId> for Forest<'a, 'b> {
+    type Output = SyntaxNode<'a, 'b>;
+    #[inline]
+    fn index(&self, id: NodeId) -> &Self::Output {
+        &self.chunks[id.chunk() as usize].nodes[id.local() as usize]
+    }
+}
+
+impl<'a, 'b> std::ops::IndexMut<NodeId> for Forest<'a, 'b> {
+    #[inline]
+    fn index_mut(&mut self, id: NodeId) -> &mut Self::Output {
+        &mut self.chunks[id.chunk() as usize].nodes[id.local() as usize]
+    }
+}
+
+struct InlineStack<const N: usize> {
+    inline: [usize; N],
+    len: usize,
+    overflow: Vec<usize>,
+}
+
+impl<const N: usize> InlineStack<N> {
+    fn with_first_entry(v: usize) -> Self {
+        let mut s = Self { inline: [0; N], len: 0, overflow: Vec::new() };
+        s.push(v);
+        s
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    fn push(&mut self, v: usize) {
+        if self.len < N {
+            self.inline[self.len] = v;
+        } else {
+            self.overflow.push(v);
+        }
+        self.len += 1;
+    }
+
+    #[inline]
+    fn pop(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        self.len -= 1;
+        if self.len >= N {
+            self.overflow.pop();
+        }
+    }
+
+    #[inline]
+    fn last(&self) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if self.len <= N { Some(self.inline[self.len - 1]) } else { self.overflow.last().copied() }
+    }
+
+    #[inline]
+    fn last_mut(&mut self) -> Option<&mut usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if self.len <= N {
+            Some(&mut self.inline[self.len - 1])
+        } else {
+            self.overflow.last_mut()
+        }
+    }
+}
+
+/// A pre-order traversal of [`SyntaxNode`] values inside a [`Forest`].
+pub struct Nodes<'s, 'a, 'b> {
+    forest: &'s Forest<'a, 'b>,
+    stack: InlineStack<16>,
+    current: NodeId,
+}
+
+impl<'s, 'a, 'b> Iterator for Nodes<'s, 'a, 'b> {
+    type Item = &'s SyntaxNode<'a, 'b>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.stack.is_empty() {
+            return None;
+        }
+
+        let saved = self.current;
+
+        loop {
+            let n = self.forest[self.current].children.len();
+            let exhausted = self.stack.last().is_none_or(|idx| idx >= n);
+            if !exhausted {
+                break;
+            }
+            self.stack.pop();
+            if self.stack.is_empty() {
+                return Some(&self.forest[saved]);
+            }
+            self.current = self.forest[self.current].parent?;
+        }
+
+        let child_idx = self.stack.last().unwrap();
+        let child = self.forest[self.current].children[child_idx];
+        *self.stack.last_mut().unwrap() += 1;
+        self.stack.push(0);
+        self.current = child;
+
+        Some(&self.forest[saved])
+    }
+}

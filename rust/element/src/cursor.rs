@@ -16,15 +16,13 @@
 // Parts of the cursor code are shamelessly copied from xi-rope
 // https://github.com/xi-editor/xi-editor/tree/master/rust/rope
 
-use memchr::{memchr, memrchr};
+pub mod metrics;
+pub use metrics::{BaseMetric, LinesMetric, Metric};
+
+mod headline;
+
+use memchr::memchr;
 use regex::{Captures, Match, Regex};
-
-use crate::headline::REGEX_HEADLINE_MULTILINE;
-
-lazy_static! {
-    pub static ref REGEX_EMPTY_LINE: CachedRegex =
-        CachedRegex::new(Regex::new(r"^[ \t]*$").unwrap());
-}
 
 /// A [`Regex`] with its multiline-ness precomputed.
 ///
@@ -65,72 +63,16 @@ impl std::ops::Deref for CachedRegex {
     }
 }
 
-pub trait Metric {
-    fn is_boundary(s: &str, offset: usize) -> bool;
-    fn prev(s: &str, offset: usize) -> Option<usize>;
-    fn next(s: &str, offset: usize) -> Option<usize>;
-}
-
-pub struct BaseMetric(());
-
-impl Metric for BaseMetric {
-    #[inline]
-    fn is_boundary(s: &str, offset: usize) -> bool {
-        s.is_char_boundary(offset)
-    }
-
-    #[inline]
-    fn prev(s: &str, offset: usize) -> Option<usize> {
-        if offset == 0 {
-            None
-        } else {
-            let mut len = 1;
-            while !s.is_char_boundary(offset - len) {
-                len += 1;
-            }
-            Some(offset - len)
-        }
-    }
-
-    #[inline]
-    fn next(s: &str, offset: usize) -> Option<usize> {
-        if offset == s.len() {
-            None
-        } else {
-            let b = s.as_bytes()[offset];
-            Some(offset + len_utf8_from_first_byte(b))
-        }
-    }
-}
-
-pub struct LinesMetric(());
-impl Metric for LinesMetric {
-    #[inline]
-    fn is_boundary(s: &str, offset: usize) -> bool {
-        if offset == 0 {
-            false
-        } else {
-            s.as_bytes()[offset - 1] == b'\n'
-        }
-    }
-
-    #[inline]
-    fn prev(s: &str, offset: usize) -> Option<usize> {
-        if offset == 0 {
-            return None;
-        }
-        memrchr(b'\n', &s.as_bytes()[..offset - 1]).map(|pos| pos + 1)
-    }
-
-    #[inline]
-    fn next(s: &str, offset: usize) -> Option<usize> {
-        memchr(b'\n', &s.as_bytes()[offset..]).map(|pos| offset + pos + 1)
-    }
+/// Checks if a regular expression can match multiple lines.
+#[inline]
+fn is_multiline_regex(regex: &str) -> bool {
+    const MULTILINE_INDICATORS: &[&str] = &[r"\n", r"\r", r"[[:space:]]"];
+    MULTILINE_INDICATORS.iter().any(|i| regex.contains(i))
 }
 
 pub struct Cursor<'a> {
-    data: &'a str,
-    pos: usize,
+    pub data: &'a str,
+    pub pos: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -218,8 +160,8 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Skip over space, tabs and newline characters
-    /// Cursor position is set before next non-whitespace char
+    /// Skip over space, tabs and newline characters.
+    /// Cursor position is set before next non-whitespace char.
     #[inline]
     pub fn skip_whitespace(&mut self) -> usize {
         let bytes = self.data.as_bytes();
@@ -233,9 +175,9 @@ impl<'a> Cursor<'a> {
     }
 
     /// Moves cursor to the beginning of the current line.
-    /// Acts like "Home" button
-    /// If cursor is already at the beginning of the line - nothing happens
-    /// Returns the position of the cursor
+    /// Acts like "Home" button.
+    /// If cursor is already at the beginning of the line - nothing happens.
+    /// Returns the position of the cursor.
     #[inline]
     pub fn goto_line_begin(&mut self) -> usize {
         if self.pos() != 0 && self.at_or_prev::<LinesMetric>().is_none() {
@@ -245,7 +187,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Moves cursor to the beginning of the next line. If there is no next line
-    /// cursor position is set to len() of the input
+    /// cursor position is set to len() of the input.
     #[inline]
     pub fn goto_next_line(&mut self) -> usize {
         let res = self.next::<LinesMetric>();
@@ -260,16 +202,14 @@ impl<'a> Cursor<'a> {
 
     /// Moves cursor to the beginning of the previous line.
     /// If there is no previous line then cursor position
-    /// is set the beginning of the rope - 0
+    /// is set the beginning of the rope - 0.
     #[inline]
     pub fn goto_prev_line(&mut self) -> usize {
-        // move to the beginning of the current line
         self.goto_line_begin();
         if self.pos() == 0 {
             return 0;
         }
         let res = self.prev::<LinesMetric>();
-
         match res {
             None => {
                 self.set(0);
@@ -280,12 +220,12 @@ impl<'a> Cursor<'a> {
     }
 
     /// Return the character position of the first character on the current line.
-    /// If N is none then acts as `goto_line_begin`
+    /// If N is none then acts as `goto_line_begin`.
     /// Otherwise moves forward N - 1 lines first.
-    /// with N < 1 cursor will move to previous lines
+    /// With N < 1 cursor will move to previous lines.
     ///
-    /// Corresponds to `line-beginning-position` in elisp
-    /// This function does not move the cursor (does save-excursion)
+    /// Corresponds to `line-beginning-position` in elisp.
+    /// This function does not move the cursor (does save-excursion).
     #[inline]
     pub fn line_beginning_position(&mut self, n: Option<i32>) -> usize {
         let pos = self.pos();
@@ -293,7 +233,6 @@ impl<'a> Cursor<'a> {
             None | Some(1) => {
                 self.goto_line_begin();
             }
-
             Some(x) => {
                 if x > 1 {
                     for _p in 0..x - 1 {
@@ -312,7 +251,6 @@ impl<'a> Cursor<'a> {
                 }
             }
         }
-
         let result = self.pos();
         self.set(pos);
         result
@@ -322,8 +260,8 @@ impl<'a> Cursor<'a> {
     /// With argument N not nil or 1, move forward N - 1 lines first.
     /// If scan reaches end of buffer, return that position.
     ///
-    /// Corresponds to `line-end-position` in elisp
-    /// This function does not move the cursor (does save-excursion)
+    /// Corresponds to `line-end-position` in elisp.
+    /// This function does not move the cursor (does save-excursion).
     #[inline]
     pub fn line_end_position(&mut self, n: Option<i32>) -> usize {
         let pos = self.pos();
@@ -331,7 +269,6 @@ impl<'a> Cursor<'a> {
             None | Some(1) => {
                 self.goto_next_line();
             }
-
             Some(x) => {
                 if x > 1 {
                     for _p in 0..x {
@@ -346,126 +283,56 @@ impl<'a> Cursor<'a> {
                 }
             }
         }
-
         let result = self.prev::<BaseMetric>().unwrap_or(0);
         self.set(pos);
         result
     }
 
-    /// Checks if current line matches a given regex
-    /// This function determines whether the text in
-    /// the current buffer directly following cursor matches
-    /// the regular expression regexp.
-    /// "Directly following" means precisely that:
-    /// the search is "anchored" and it can succeed only
-    /// starting with the first character following point.
-    /// The result is true if so, false otherwise.
-    /// This function does not move cursor
+    /// Checks if current line matches a given regex.
+    ///
+    /// "Directly following" means the search is anchored: it can succeed
+    /// only starting with the first character following point.
+    /// Does not move the cursor.
     /// Use `capturing_at` if you need capture groups.
     #[inline]
     pub fn looking_at(&self, re: &CachedRegex) -> Option<Match<'a>> {
         let end = if !re.multiline() {
             LinesMetric::next(self.data, self.pos)
-                .map(|p| p - 1) // exclude '\n' from the string'
+                .map(|p| p - 1)
                 .unwrap_or_else(|| self.data.len())
         } else {
             self.data.len()
         };
-        // Emacs `looking-at` is anchored at point: only accept
-        // matches that start at position 0 in the searched substring.
         re.find(&self.data[self.pos..end])
             .filter(|m| m.start() == 0)
     }
 
-    /// Acts exactly as `looking_at` but returns Captures
+    /// Acts exactly as `looking_at` but returns Captures.
     /// This is slower than simple regex search so if you don't need
-    /// capture groups use `looking_at` for better performance
+    /// capture groups use `looking_at` for better performance.
     #[inline]
     pub fn capturing_at(&self, re: &CachedRegex) -> Option<Captures<'a>> {
         let end = if !re.multiline() {
             LinesMetric::next(self.data, self.pos)
-                .map(|p| p - 1) // exclude '\n' from the string'
+                .map(|p| p - 1)
                 .unwrap_or_else(|| self.data.len())
         } else {
             self.data.len()
         };
-
         re.captures(&self.data[self.pos..end])
     }
 
-    /// Possibly moves cursor to the beginning of the next headline
-    /// corresponds to `outline-next-heading` in emacs
-    /// If next headline is found returns it's start position
+    /// Returns `true` if every byte on the current line (up to but not
+    /// including the newline) is a space or tab. Does not move the cursor.
     #[inline]
-    pub fn next_headline(&mut self) -> Option<usize> {
-        // make sure we don't match current headline
-        self.next::<LinesMetric>();
-        let beg = self.pos();
-        match REGEX_HEADLINE_MULTILINE.find(&self.data[beg..]) {
-            Some(p) => {
-                self.pos = beg + p.start();
-                Some(beg + p.start())
-            }
-            None => None,
-        }
-    }
-
-    /// Return true if cursor is on a headline.
-    /// Corresponds to `org-at-heading-p`.
-    ///
-    /// Implemented as a direct byte check: find the start of the current line
-    /// (using `memrchr` if not already at BOL), count leading `*` bytes, then
-    /// verify the next byte is a space or tab.  No regex, no cursor mutation.
-    #[inline]
-    pub fn on_headline(&self) -> bool {
+    pub fn is_line_blank(&self) -> bool {
         let bytes = self.data.as_bytes();
-        let line_start = if self.is_bol() {
-            self.pos
-        } else {
-            memrchr(b'\n', &bytes[..self.pos]).map_or(0, |i| i + 1)
-        };
-        let tail = &bytes[line_start..];
-        let n = tail.iter().take_while(|&&b| b == b'*').count();
-        n > 0 && tail.get(n).is_some_and(|&b| b == b' ' || b == b'\t')
-    }
-
-    /// Return true if the cursor is on an inline-task line: a headline-like
-    /// line with at least 15 stars (`org-inlinetask-min-level`). Inline tasks
-    /// are section content, not section boundaries.
-    #[inline]
-    pub fn on_inline_task(&self) -> bool {
-        let bytes = self.data.as_bytes();
-        let line_start = if self.is_bol() {
-            self.pos
-        } else {
-            memrchr(b'\n', &bytes[..self.pos]).map_or(0, |i| i + 1)
-        };
-        let tail = &bytes[line_start..];
-        let n = tail.iter().take_while(|&&b| b == b'*').count();
-        n >= 15 && tail.get(n).is_some_and(|&b| b == b' ' || b == b'\t')
-    }
-
-    /// Position of the next *real* headline — one below the inline-task
-    /// threshold of 15 stars. Inline-task lines are skipped, so a section
-    /// (which contains inline tasks) ends only at a genuine headline.
-    #[inline]
-    pub fn next_real_headline(&mut self, limit: usize) -> Option<usize> {
-        self.next::<LinesMetric>();
-        let beg = self.pos();
-        let end = limit.min(self.data.len());
-        if beg >= end {
-            return None;
-        }
-        let bytes = self.data.as_bytes();
-        for m in REGEX_HEADLINE_MULTILINE.find_iter(&self.data[beg..end]) {
-            let p = beg + m.start();
-            let stars = bytes[p..].iter().take_while(|&&b| b == b'*').count();
-            if stars < 15 {
-                self.pos = p;
-                return Some(p);
-            }
-        }
-        None
+        let end = memchr(b'\n', &bytes[self.pos..])
+            .map(|i| self.pos + i)
+            .unwrap_or(bytes.len());
+        bytes[self.pos..end]
+            .iter()
+            .all(|&b| b == b' ' || b == b'\t')
     }
 
     #[inline]
@@ -478,35 +345,14 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Given the inital byte of a UTF-8 codepoint, returns the number of
-/// bytes required to represent the codepoint.
-/// RFC reference : https://tools.ietf.org/html/rfc3629#section-4
-#[inline]
-pub fn len_utf8_from_first_byte(b: u8) -> usize {
-    match b {
-        b if b < 0x80 => 1,
-        b if b < 0xe0 => 2,
-        b if b < 0xf0 => 3,
-        _ => 4,
-    }
-}
-
-/// Checks if a regular expression can match multiple lines.
-#[inline]
-pub fn is_multiline_regex(regex: &str) -> bool {
-    const MULTILINE_INDICATORS: &[&str] = &[r"\n", r"\r", r"[[:space:]]"];
-    MULTILINE_INDICATORS.iter().any(|i| regex.contains(i))
-}
-
 #[cfg(test)]
 mod test {
+    use super::{BaseMetric, CachedRegex, Cursor, LinesMetric};
+    use regex::Regex;
 
-    use super::Cursor;
-    use super::LinesMetric;
-    use super::REGEX_EMPTY_LINE;
-
-    use crate::cursor::BaseMetric;
-    use crate::headline::REGEX_HEADLINE_SHORT;
+    fn headline_re() -> CachedRegex {
+        CachedRegex::new(Regex::new(r"^\*+\s").unwrap())
+    }
 
     #[test]
     fn essentials() {
@@ -521,27 +367,26 @@ mod test {
         assert_eq!('З', cursor.get_next_char().unwrap());
         assert_eq!(13, cursor.pos());
         cursor.set(12);
-        // set(12) lands at 11 (adjusted backward from middle of multi-byte char)
         assert_eq!(11, cursor.pos());
         assert!(cursor.is_boundary::<BaseMetric>());
     }
 
     #[test]
     fn looking_at_headline() {
+        let re = headline_re();
         let rope = "Some text\n**** headline\n";
         let mut cursor = Cursor::new(rope, 0);
-        assert!(cursor.looking_at(&REGEX_HEADLINE_SHORT).is_none());
+        assert!(cursor.looking_at(&re).is_none());
 
         cursor.set(4);
-        assert!(cursor.looking_at(&REGEX_HEADLINE_SHORT).is_none());
+        assert!(cursor.looking_at(&re).is_none());
         assert_eq!(4, cursor.pos());
 
         cursor.set(15);
-        assert!(cursor.looking_at(&REGEX_HEADLINE_SHORT).is_none());
+        assert!(cursor.looking_at(&re).is_none());
 
         cursor.set(10);
-
-        let m = cursor.looking_at(&REGEX_HEADLINE_SHORT).unwrap();
+        let m = cursor.looking_at(&re).unwrap();
         assert_eq!(0, m.start());
         assert_eq!(5, m.end());
         assert_eq!("**** ", m.as_str());
@@ -549,17 +394,20 @@ mod test {
     }
 
     #[test]
-    fn looking_at_empty_line_re() {
+    fn is_blank_line() {
         let text = "First line\n   \n\nFourth line";
-        let mut cursor = Cursor::new(text, 0);
+        let cursor = Cursor::new(text, 0);
+        assert!(!cursor.is_line_blank());
 
-        assert!(cursor.looking_at(&REGEX_EMPTY_LINE).is_none());
-        cursor.goto_next_line();
-        assert!(cursor.looking_at(&REGEX_EMPTY_LINE).is_some());
-        cursor.goto_next_line();
-        assert!(cursor.looking_at(&REGEX_EMPTY_LINE).is_some());
-        cursor.goto_next_line();
-        assert!(cursor.looking_at(&REGEX_EMPTY_LINE).is_none());
+        let mut c = Cursor::new(text, 0);
+        c.goto_next_line();
+        assert!(c.is_line_blank());
+
+        c.goto_next_line();
+        assert!(c.is_line_blank());
+
+        c.goto_next_line();
+        assert!(!c.is_line_blank());
     }
 
     #[test]
@@ -585,7 +433,6 @@ mod test {
     fn next_headline() {
         let string = "Some text\n**** headline\n";
         let mut cursor = Cursor::new(string, 0);
-
         assert_eq!(Some(10), cursor.next_headline());
         assert_eq!(10, cursor.pos());
 
@@ -607,7 +454,6 @@ mod test {
         cursor.skip_whitespace();
         assert_eq!(cursor.get_next_char().unwrap(), 'n');
 
-        // Skipping all the remaining whitespace results in invalid cursor at the end of the rope
         let rope3 = " ";
         cursor = Cursor::new(rope3, 0);
         cursor.skip_whitespace();
@@ -644,13 +490,10 @@ mod test {
     fn prev_line() {
         let rope = "First line\nSecond line\r\nThird line\nFour";
         let mut cursor = Cursor::new(rope, rope.len());
-
         assert_eq!(cursor.goto_prev_line(), 24);
         assert_eq!(cursor.get_next_char().unwrap(), 'T');
-
         assert_eq!(cursor.goto_prev_line(), 11);
         assert_eq!(cursor.get_next_char().unwrap(), 'S');
-
         assert_eq!(cursor.goto_prev_line(), 0);
         assert_eq!(cursor.get_next_char().unwrap(), 'F');
     }
@@ -659,12 +502,10 @@ mod test {
     fn line_begin_pos() {
         let rope = "One\nTwo\nThi\nFo4\nFiv\nSix\n7en";
         let mut cursor = Cursor::new(rope, 13);
-
         assert_eq!(cursor.line_beginning_position(None), 12);
         assert_eq!(cursor.line_beginning_position(Some(1)), 12);
         assert_eq!(cursor.line_beginning_position(Some(2)), 16);
         assert_eq!(cursor.line_beginning_position(Some(3)), 20);
-
         assert_eq!(cursor.line_beginning_position(Some(0)), 8);
         assert_eq!(cursor.line_beginning_position(Some(-1)), 4);
         assert_eq!(cursor.line_beginning_position(Some(-2)), 0);
@@ -674,16 +515,12 @@ mod test {
     fn line_end_pos() {
         let text = "One\nTwo\nThi\nFo4\nFiv\nSix\n7en";
         let mut cursor = Cursor::new(text, 13);
-
         assert_eq!(27, text.len());
-        // Moving forward
         assert_eq!(cursor.line_end_position(None), 15);
         assert_eq!(cursor.line_end_position(Some(1)), 15);
         assert_eq!(cursor.line_end_position(Some(2)), 19);
         assert_eq!(cursor.line_end_position(Some(3)), 23);
         assert_eq!(cursor.line_end_position(Some(4)), 26);
-
-        //Moving backward
         assert_eq!(cursor.line_end_position(Some(0)), 11);
         assert_eq!(cursor.line_end_position(Some(-1)), 7);
         assert_eq!(cursor.line_end_position(Some(-2)), 3);
@@ -701,7 +538,6 @@ mod test {
         assert!(cursor.is_bol());
         cursor.set(rope.len());
         assert!(!cursor.is_bol());
-
         cursor.prev::<LinesMetric>();
         assert!(cursor.is_bol());
         cursor.goto_prev_line();

@@ -14,15 +14,14 @@
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::affiliated::ElementSpan;
-use crate::cursor::CachedRegex;
 use crate::data::{Interval, NodeId, Syntax, SyntaxNode};
 use crate::parser::Parser;
 use memchr::memchr;
-use regex::Regex;
 
-lazy_static! {
-    pub static ref REGEX_BABEL_CALL: CachedRegex =
-        CachedRegex::new(Regex::new(r"(?i)\+CALL:").unwrap());
+/// `(?i)\+CALL:` — bytes at the cursor (after `#`) match a babel-call directive.
+#[inline]
+pub fn is_babel_call(bytes: &[u8]) -> bool {
+    bytes.get(..6).is_some_and(|s| s.eq_ignore_ascii_case(b"+CALL:"))
 }
 
 #[derive(Debug)]
@@ -50,25 +49,23 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             ..
         } = element_span;
         let input_slice = &self.input[start..limit];
+        let bytes = input_slice.as_bytes();
 
-        if !REGEX_BABEL_CALL.is_match(input_slice) {
+        // Find `+CALL:` within the line (after `#+`).
+        let call_offset = bytes
+            .windows(6)
+            .position(|w| w.eq_ignore_ascii_case(b"+CALL:"));
+        let Some(off) = call_offset else {
             return self
                 .arena
                 .alloc(SyntaxNode::fallback(self.input, start, limit, self.bump));
-        }
+        };
 
-        let line_end = memchr(b'\n', input_slice.as_bytes()).map_or(limit, |i| start + i);
+        let line_end = memchr(b'\n', bytes).map_or(limit, |i| start + i);
         let value = &self.input[start..line_end];
 
-        let call_name = REGEX_BABEL_CALL
-            .find(input_slice)
-            .map(|m| {
-                input_slice[m.end()..]
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-            })
-            .unwrap_or("");
+        let after_call = &input_slice[off + 6..];
+        let call_name = after_call.split_whitespace().next().unwrap_or("");
 
         let post_blank = if line_end < limit {
             let remaining = &self.input[line_end..limit];

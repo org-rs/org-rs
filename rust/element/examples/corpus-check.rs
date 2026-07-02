@@ -1069,19 +1069,20 @@ fn fmt_ms(d: Duration) -> String {
     format!("{:.3} ms", d.as_secs_f64() * 1000.0)
 }
 
+enum ParallelMode {
+    Sequential,
+    #[cfg(feature = "par-parse")]
+    Parallel { chunk_multiplier: usize },
+}
+
 /// Run benchmark mode over `org_files`, printing a comparison table.
 #[cfg(debug_assertions)]
-fn run_benchmark(
-    _org_files: &[PathBuf],
-    _use_emacs: bool,
-    _parallel: bool,
-    _chunk_multiplier: usize,
-) {
+fn run_benchmark(_org_files: &[PathBuf], _use_emacs: bool, _mode: ParallelMode) {
     compile_error!("benchmark mode requires --release (debug symbols make results meaningless)");
 }
 
 #[cfg(not(debug_assertions))]
-fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool, chunk_multiplier: usize) {
+fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, mode: ParallelMode) {
     let n = org_files.len();
     if n == 0 {
         eprintln!("no files to benchmark");
@@ -1123,19 +1124,13 @@ fn run_benchmark(org_files: &[PathBuf], use_emacs: bool, parallel: bool, chunk_m
         };
 
         let (rust, rust_iters) = bench_rust(&input);
-        let (rust_par, rust_par_iters) = if parallel {
+        let (rust_par, rust_par_iters) = match mode {
             #[cfg(feature = "par-parse")]
-            {
+            ParallelMode::Parallel { chunk_multiplier } => {
                 let (t, n) = bench_rust_par(&input, chunk_multiplier);
                 (Some(t), Some(n))
             }
-            #[cfg(not(feature = "par-parse"))]
-            {
-                let _ = &input;
-                (None, None)
-            }
-        } else {
-            (None, None)
+            ParallelMode::Sequential => (None, None),
         };
         let emacs = if use_emacs {
             bench_emacs(path, EMACS_BENCH_ITERS)
@@ -1412,6 +1407,7 @@ fn main() {
     let mut no_cache = false;
     let mut no_emacs = false;
     let mut parallel = false;
+    #[cfg(feature = "par-parse")]
     let mut chunk_multiplier = 8usize;
     let mut add_to_corpus = false;
 
@@ -1522,9 +1518,14 @@ fn main() {
                         eprintln!("error: --chunks requires a number");
                         std::process::exit(1);
                     }
-                    chunk_multiplier = args[i]
-                        .parse()
-                        .expect("error: --chunks requires a positive integer");
+                    #[cfg(feature = "par-parse")]
+                    {
+                        chunk_multiplier = args[i]
+                            .parse()
+                            .expect("error: --chunks requires a positive integer");
+                    }
+                    #[cfg(not(feature = "par-parse"))]
+                    eprintln!("warning: --chunks has no effect (par-parse feature not enabled)");
                 }
                 "-a" | "--add" => {
                     add_to_corpus = true;
@@ -1650,7 +1651,15 @@ fn main() {
     // Benchmark mode: skip discrepancy analysis entirely and just compare
     // parse performance.  Runs sequentially for accurate timing.
     if benchmark {
-        run_benchmark(&org_files, !no_emacs, parallel, chunk_multiplier);
+        let mode = if parallel {
+            #[cfg(feature = "par-parse")]
+            { ParallelMode::Parallel { chunk_multiplier } }
+            #[cfg(not(feature = "par-parse"))]
+            { ParallelMode::Sequential }
+        } else {
+            ParallelMode::Sequential
+        };
+        run_benchmark(&org_files, !no_emacs, mode);
         return;
     }
 

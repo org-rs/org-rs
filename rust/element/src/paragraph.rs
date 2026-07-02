@@ -151,7 +151,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                     b':' => {
                         let is_fixed_width = matches!(bytes.get(i + 1), None | Some(b' ' | b'\n'));
                         if is_fixed_width
-                            || crate::drawer::REGEX_DRAWER.is_match(&line[i..line_len])
+                            || crate::drawer::is_drawer_header_line(&line[i..line_len])
                         {
                             break;
                         }

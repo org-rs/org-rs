@@ -26,6 +26,8 @@ pub mod affiliated;
 pub mod babel;
 pub mod blocks;
 pub mod cursor;
+pub mod directive;
+pub mod from_input;
 pub mod data;
 pub mod drawer;
 pub mod environment;

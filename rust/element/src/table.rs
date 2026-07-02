@@ -13,24 +13,37 @@
 //    You should have received a copy of the GNU General Public License
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
-use crate::cursor::CachedRegex;
 use crate::data::{BumpVec, NodeId};
 use crate::prelude::*;
 use memchr::memchr;
-use regex::Regex;
-
-lazy_static! {
-    pub static ref REGEX_TABLE_BORDER: CachedRegex =
-        CachedRegex::new(Regex::new(r"^[ \t]*\|").unwrap());
-    static ref REGEX_TABLE_RULE: Regex = Regex::new(r"^[ \t]*\|-+").unwrap();
-    static ref REGEX_TBLFM: Regex = Regex::new(r"(?i)^[ \t]*#\+TBLFM:(.*)").unwrap();
-}
 
 #[derive(Debug)]
 #[repr(u8)]
 pub enum TableRowType {
     Standard,
     Rule,
+}
+
+/// `^[ \t]*\|` — line is a table border (pipe-delimited row or rule).
+#[inline]
+fn is_table_line(bytes: &[u8]) -> bool {
+    let i = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    bytes.get(i) == Some(&b'|')
+}
+
+/// `^[ \t]*\|-+` — line is a table horizontal rule.
+#[inline]
+fn is_table_rule(bytes: &[u8]) -> bool {
+    let i = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    bytes.get(i) == Some(&b'|')
+        && bytes.get(i + 1) == Some(&b'-')
+}
+
+/// `(?i)^[ \t]*#\+TBLFM:` — line is a table formula annotation.
+#[inline]
+fn is_tblfm(bytes: &[u8]) -> bool {
+    let i = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+    bytes.get(i..i + 8).is_some_and(|s| s.eq_ignore_ascii_case(b"#+TBLFM:"))
 }
 
 impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Environment> {
@@ -42,7 +55,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
         let end = memchr(b'\n', &self.input.as_bytes()[start..limit])
             .map_or(limit, |i| (start + i + 1).min(limit));
 
-        let row_type = if REGEX_TABLE_RULE.is_match(&self.input[start..end]) {
+        let row_type = if is_table_rule(&self.input.as_bytes()[start..end]) {
             TableRowType::Rule
         } else {
             TableRowType::Standard
@@ -56,8 +69,6 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
     pub fn table_parser(&mut self, element_span: ElementSpan<'a, 'b>) -> NodeId {
         let span = element_span.span;
         let (end, children) = {
-            // Start row collection at the cursor position (past any
-            // affiliated keywords that were consumed, e.g. #+RESULTS:).
             let mut current = self.cursor.pos().max(span.start);
             let mut rows: BumpVec<'b, NodeId> = BumpVec::new_in(self.bump);
             loop {
@@ -67,7 +78,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
                 let line_end = memchr(b'\n', &self.input.as_bytes()[current..span.end])
                     .map_or(span.end, |i| current + i + 1);
                 let line = &self.input[current..line_end];
-                if line.trim().is_empty() || !REGEX_TABLE_BORDER.is_match(line) {
+                if line.trim().is_empty() || !is_table_line(line.as_bytes()) {
                     break;
                 }
                 rows.push(self.parse_table_row_at(current, line_end));
@@ -82,13 +93,11 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             ));
         }
 
-        // Look for a #+TBLFM: line immediately after the table rows.
-        // Emacs absorbs it into the Table's span; Rust must do the same.
         let formula_end = self.input[end..span.end]
             .lines()
             .next()
             .and_then(|first_line| {
-                if REGEX_TBLFM.is_match(first_line) {
+                if is_tblfm(first_line.as_bytes()) {
                     let line_end = end + first_line.len();
                     Some(
                         if line_end < span.end && self.input.as_bytes()[line_end] == b'\n' {
@@ -121,7 +130,7 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
     fn parse_table_row_at(&mut self, start: usize, end: usize) -> NodeId {
         let line = &self.input[start..end];
 
-        let row_type = if REGEX_TABLE_RULE.is_match(line) {
+        let row_type = if is_table_rule(line.as_bytes()) {
             TableRowType::Rule
         } else {
             TableRowType::Standard
@@ -154,7 +163,6 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
         let bytes = self.input[row_start..row_end].as_bytes();
         let mut cells = BumpVec::new_in(self.bump);
 
-        // Skip leading whitespace then the opening '|'.
         let first_pipe = match memchr(b'|', bytes) {
             Some(i) => i,
             None => return cells,
@@ -162,16 +170,14 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
         let mut cell_begin = row_start + first_pipe + 1;
 
         while cell_begin < row_end {
-            // Find the '|' that closes this cell.
             let local = cell_begin - row_start;
             let pipe_rel = match memchr(b'|', &bytes[local..]) {
                 Some(i) => i,
                 None => break,
             };
             let pipe_abs = cell_begin + pipe_rel;
-            let cell_end = pipe_abs + 1; // inclusive of the closing '|'
+            let cell_end = pipe_abs + 1;
 
-            // Trim whitespace to get content boundaries for parse_objects.
             let raw = &self.input[cell_begin..pipe_abs];
             let leading = raw.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
             let trailing = raw

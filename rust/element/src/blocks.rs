@@ -14,23 +14,39 @@
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::affiliated::ElementSpan;
-use crate::cursor::CachedRegex;
 use crate::data::{Interval, LineNumberingMode, NodeId, Syntax, SyntaxNode};
+use crate::from_input::FromInput;
 use crate::parser::Parser;
 use memchr::memchr;
-use regex::Regex;
 
-lazy_static! {
-    /// Used to identify center, comment, example, export, quote, source, verse
-    /// and special blocks. Used together with REGEX_STARTS_WITH_HASHTAG
-    /// Case insensitive to match #+BEGIN_CENTER and #+begin_center
-    pub static ref REGEX_BLOCK_BEGIN: CachedRegex =
-        CachedRegex::new(Regex::new(r"(?i)\+BEGIN_(\S+)").unwrap());
+/// The name of an org block, borrowed from the source input.
+///
+/// Extracted from `#+BEGIN_<name>` directives; always non-empty.
+/// Derefs to `str` for transparent use at call sites.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockName<'a>(pub &'a str);
 
-    /// Used to identify rare, but technically legal dynamic `BEGIN` blocks
-    /// Note: uses #+BEGIN: (no underscore after BEGIN)
-    pub static ref REGEX_DYNAMIC_BLOCK: CachedRegex =
-        CachedRegex::new(Regex::new(r"(?i)\+BEGIN:? ").unwrap());
+impl<'a> std::ops::Deref for BlockName<'a> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+
+impl<'a> FromInput<'a> for BlockName<'a> {
+    type Err = ();
+    fn from_input(s: &'a str) -> Result<Self, ()> {
+        if !s.as_bytes().get(..7).is_some_and(|b| b.eq_ignore_ascii_case(b"+BEGIN_")) {
+            return Err(());
+        }
+        let rest = &s[7..];
+        let len = rest
+            .bytes()
+            .take_while(|&b| b != b' ' && b != b'\t' && b != b'\n' && b != b'\r')
+            .count();
+        if len == 0 { Err(()) } else { Ok(BlockName(&rest[..len])) }
+    }
 }
 
 /// Greater element
@@ -237,20 +253,25 @@ fn find_block_bounds(
     block_type: &str,
 ) -> Option<BlockBounds> {
     let end_tag = b"#+END_";
+    let type_bytes = block_type.as_bytes();
     find_block_bounds_impl(input, start, limit, |line| {
-        let trimmed = line.trim();
-        let bytes = trimmed.as_bytes();
-        let tag_len = end_tag.len() + block_type.len();
-        if bytes.len() < tag_len {
+        let bytes = line.as_bytes();
+        // Skip leading whitespace inline — avoids the `trim()` call in the
+        // profile hot loop (was `trim_matches(trim_end)` on every line).
+        let s = bytes.iter().position(|&b| b != b' ' && b != b'\t').unwrap_or(bytes.len());
+        let after_tag = s + end_tag.len() + type_bytes.len();
+        if bytes.len() < after_tag {
             return false;
         }
-        if !bytes[..end_tag.len()].eq_ignore_ascii_case(end_tag) {
+        if !bytes[s..s + end_tag.len()].eq_ignore_ascii_case(end_tag) {
             return false;
         }
-        if !bytes[end_tag.len()..tag_len].eq_ignore_ascii_case(block_type.as_bytes()) {
+        let ts = s + end_tag.len();
+        if !bytes[ts..ts + type_bytes.len()].eq_ignore_ascii_case(type_bytes) {
             return false;
         }
-        bytes.len() == tag_len || bytes[tag_len] == b' ' || bytes[tag_len] == b'\t'
+        let after = ts + type_bytes.len();
+        bytes.len() == after || matches!(bytes[after], b' ' | b'\t' | b'\n')
     })
 }
 
@@ -500,9 +521,12 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             loop {
                 let line_end =
                     memchr(b'\n', &self.input.as_bytes()[pos..limit]).map_or(limit, |i| pos + i);
-                if let Some(caps) = REGEX_BLOCK_BEGIN.captures(&self.input[pos..line_end]) {
-                    if let Some(m) = caps.get(1) {
-                        break m.as_str();
+                let line_bytes = &self.input.as_bytes()[pos..line_end];
+                // Find `+BEGIN_` within the line (skip leading whitespace and `#`).
+                if let Some(hash_off) = line_bytes.iter().position(|&b| b == b'#') {
+                    let after_hash = &self.input[pos + hash_off + 1..line_end];
+                    if let Ok(name) = BlockName::from_input(after_hash) {
+                        break name.0;
                     }
                 }
                 if line_end >= limit {

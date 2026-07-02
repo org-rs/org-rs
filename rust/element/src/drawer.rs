@@ -14,18 +14,61 @@
 //    along with org-rs.  If not, see <https://www.gnu.org/licenses/>.
 
 use crate::affiliated::ElementSpan;
-use crate::cursor::CachedRegex;
 use crate::data::{BumpVec, Interval, NodeId, Syntax, SyntaxNode};
 use crate::parser::{Parser, ParserMode};
-use lazy_static::lazy_static;
 use memchr::{memchr, memmem, memrchr};
-use regex::Regex;
 
-lazy_static! {
-    /// Matches first or last line of a drawer.
-    /// Group 1 contains the drawer's name or `END`.
-    pub static ref REGEX_DRAWER: CachedRegex =
-        CachedRegex::new(Regex::new(r"(?im)^[ \t]*:((?:\w|[-_])+):[ \t]*$").unwrap());
+/// Byte-level equivalent of the former `REGEX_DRAWER` regex: returns `true` when
+/// `line` (a single line) matches the drawer header pattern `[ \t]*:NAME:[ \t]*`
+/// where NAME is one or more word / `-` / `_` chars.  The line may include a
+/// trailing newline (matched as trailing whitespace).
+/// The caller must additionally verify that the name is not `END` — that check is
+/// left to the drawer-parser logic.
+///
+/// Does a single combined scan (validates name bytes while finding the closing
+/// colon) to avoid iterating non-matching lines twice.
+#[inline]
+pub fn is_drawer_header_line(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let s = match bytes.iter().position(|&b| b != b' ' && b != b'\t') {
+        Some(i) => i,
+        None => return false,
+    };
+    if s >= bytes.len() || bytes[s] != b':' {
+        return false;
+    }
+    // Scan for closing colon, validating name bytes in one pass.
+    let mut pos = s + 1;
+    loop {
+        match bytes.get(pos) {
+            None | Some(b'\n') => return false,
+            Some(&b':') => break,
+            Some(&b) if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' => {}
+            Some(_) => return false,
+        }
+        pos += 1;
+    }
+    let after = pos + 1;
+    bytes[after..].iter().all(|&b| b == b' ' || b == b'\t' || b == b'\n')
+}
+
+/// Extract the drawer name from a line that is known (via [`is_drawer_header_line`])
+/// to be a valid drawer header.  Returns `None` if the line is not a drawer header.
+#[inline]
+pub fn extract_drawer_name(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let s = bytes.iter().position(|&b| b != b' ' && b != b'\t')?;
+    if bytes.get(s) != Some(&b':') {
+        return None;
+    }
+    let name_start = s + 1;
+    let name_end = bytes[name_start..]
+        .iter()
+        .position(|&b| b == b':')
+        .map(|i| name_start + i)?;
+    // Safety: caller should have validated via is_drawer_header_line that the
+    // name is ASCII alphanumeric / `-` / `_`, so from_utf8 is safe.
+    Some(unsafe { std::str::from_utf8_unchecked(&bytes[name_start..name_end]) })
 }
 
 /// Locate the byte position past the `:END:` line within `bytes[start..limit]`
@@ -171,77 +214,79 @@ impl<'a, 'b, Environment: crate::environment::Environment> Parser<'a, 'b, Enviro
             content_start,
             ..
         } = element_span;
-        // Use content_start (position of the actual :NAME: line) for the regex
-        // and for drawer_content_bounds.  When affiliated keywords precede the
-        // drawer, span.start points to the first keyword, not the drawer header.
-        let input_slice = &self.input[content_start..limit];
-
-        if let Some(caps) = REGEX_DRAWER.captures(input_slice) {
-            let name = caps.get(1).map_or("", |m| m.as_str());
-
-            if name.eq_ignore_ascii_case("END") {
+        // When affiliated keywords precede the drawer, span.start points to
+        // the first keyword, not the drawer header.  The name is extracted from
+        // content_start using a byte-level scan (fast, no regex engine).
+        let line_end = memchr(b'\n', &self.input.as_bytes()[content_start..])
+            .map_or(self.input.len(), |i| content_start + i);
+        let name = match extract_drawer_name(&self.input[content_start..line_end]) {
+            Some(n) => n,
+            None => {
                 return self
                     .arena
                     .alloc(SyntaxNode::fallback(self.input, start, limit, self.bump));
             }
+        };
 
-            let bytes = self.input.as_bytes();
-            let end_pos = find_end_memmem(bytes, content_start, limit)
-                .or_else(|| find_end_linewise(self.input, content_start, limit));
-
-            let (end, found_end) = match end_pos {
-                Some(e) => (e, true),
-                None => (limit, false),
-            };
-
-            if !found_end {
-                return self
-                    .arena
-                    .alloc(SyntaxNode::fallback(self.input, start, limit, self.bump));
-            }
-
-            let post_blank = if end < limit {
-                let remaining = &self.input[end..limit];
-                remaining.len() - remaining.trim_start().len()
-            } else {
-                0
-            }
-            .min(2);
-
-            let is_property = name.eq_ignore_ascii_case("PROPERTIES")
-                && is_property_drawer_allowed(mode, self.input, content_start);
-            let data = if is_property {
-                Syntax::PropertyDrawer
-            } else {
-                Syntax::Drawer(name)
-            };
-
-            let mut builder = SyntaxNode::new(data, (start, end), self.bump)
-                .post_blank(post_blank)
-                .affiliated(affiliated);
-
-            // A regular drawer is a greater element: expose its body as
-            // greater-element content so the element loop parses it
-            // (paragraphs, lists, …). Property drawers instead parse their
-            // node-property lines directly below.
-            if !is_property {
-                if let Some(content) = Self::drawer_content_bounds(self.input, content_start, end) {
-                    builder = builder.content(content);
-                }
-            }
-
-            let node = self.arena.alloc(builder.build());
-
-            if is_property {
-                let children = self.parse_property_drawer_contents(content_start, end);
-                self.arena.set_children(node, children);
-            }
-
-            return node;
+        if name.eq_ignore_ascii_case("END") {
+            return self
+                .arena
+                .alloc(SyntaxNode::fallback(self.input, start, limit, self.bump));
         }
 
-        self.arena
-            .alloc(SyntaxNode::fallback(self.input, start, limit, self.bump))
+        let bytes = self.input.as_bytes();
+        let end_pos = find_end_memmem(bytes, content_start, limit)
+            .or_else(|| find_end_linewise(self.input, content_start, limit));
+
+        let (end, found_end) = match end_pos {
+            Some(e) => (e, true),
+            None => (limit, false),
+        };
+
+        if !found_end {
+            return self
+                .arena
+                .alloc(SyntaxNode::fallback(self.input, start, limit, self.bump));
+        }
+
+        let post_blank = if end < limit {
+            let remaining = &self.input[end..limit];
+            remaining.len() - remaining.trim_start().len()
+        } else {
+            0
+        }
+        .min(2);
+
+        let is_property = name.eq_ignore_ascii_case("PROPERTIES")
+            && is_property_drawer_allowed(mode, self.input, content_start);
+        let data = if is_property {
+            Syntax::PropertyDrawer
+        } else {
+            Syntax::Drawer(name)
+        };
+
+        let mut builder = SyntaxNode::new(data, (start, end), self.bump)
+            .post_blank(post_blank)
+            .affiliated(affiliated);
+
+        // A regular drawer is a greater element: expose its body as
+        // greater-element content so the element loop parses it
+        // (paragraphs, lists, …). Property drawers instead parse their
+        // node-property lines directly below.
+        if !is_property {
+            if let Some(content) = Self::drawer_content_bounds(self.input, content_start, end) {
+                builder = builder.content(content);
+            }
+        }
+
+        let node = self.arena.alloc(builder.build());
+
+        if is_property {
+            let children = self.parse_property_drawer_contents(content_start, end);
+            self.arena.set_children(node, children);
+        }
+
+        return node;
     }
 
     /// Body of a drawer spanning `start..end` (where `end` is past the
