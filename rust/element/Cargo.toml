@@ -31,6 +31,10 @@ org_element = { path = ".", features = ["testutils"] }
 [lib]
 name = "org_element"
 
+[[example]]
+name = "corpus-check"
+required-features = ["par-parse"]
+
 [[bench]]
 name = "parse"
 path = "benches/parse.rs"

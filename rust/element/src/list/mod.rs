@@ -161,7 +161,7 @@ pub enum CheckBox {
 /// For a description list item (`- TAG :: content`), find the byte offset
 /// within `input[from..limit]` at which the description content begins —
 /// right after the last ` :: ` (or ` ::\t` / ` ::` at end of line) separator.
-fn desc_content_start(input: &str, from: usize, limit: usize) -> Option<usize> {
+pub(super) fn desc_content_start(input: &str, from: usize, limit: usize) -> Option<usize> {
     let bytes = input.as_bytes();
     let line_end = memchr(b'\n', &bytes[from..limit]).map_or(limit, |nl| from + nl);
     let line = &bytes[from..line_end];
