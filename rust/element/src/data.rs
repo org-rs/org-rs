@@ -5,7 +5,7 @@ pub mod objects;
 pub mod syntax;
 pub mod types;
 
-pub use arena::{ChunkArena, Forest, NodeArena, NodeEntries, NodeIds, NodesByType, Nodes, ParseArena, ParseForest};
+pub use arena::{ChunkArena, ChunkNodes, Forest, NodeArena, NodeEntries, NodeIds, NodesByType, Nodes, ParseArena, ParseForest, PostOrderIds};
 pub use bumpalo::collections::Vec as BumpVec;
 pub use entity::EntityData;
 pub use node::{SyntaxNode, SyntaxNodeBuilder};

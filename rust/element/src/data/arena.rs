@@ -78,6 +78,10 @@ impl<'a, 'b> ChunkArena<'a, 'b> {
     pub fn get(&self, id: NodeId) -> &SyntaxNode<'a, 'b> {
         &self.nodes[id.local() as usize]
     }
+
+    pub fn nodes(&self, root: NodeId) -> ChunkNodes<'_, 'a, 'b> {
+        ChunkNodes { arena: self, stack: vec![root] }
+    }
 }
 
 impl<'a, 'b> Default for ChunkArena<'a, 'b> {
@@ -187,6 +191,43 @@ impl<'a, 'b> Forest<'a, 'b> {
     pub fn entries_from(&self, root: NodeId) -> NodeEntries<'_, 'a, 'b> {
         NodeEntries { forest: self, stack: vec![root] }
     }
+
+    pub fn post_order(&self) -> PostOrderIds<'_, 'a, 'b> {
+        PostOrderIds { forest: self, stack: vec![(self.root, false)] }
+    }
+
+    pub fn post_order_from(&self, root: NodeId) -> PostOrderIds<'_, 'a, 'b> {
+        PostOrderIds { forest: self, stack: vec![(root, false)] }
+    }
+
+    pub fn node_at_offset(&self, offset: usize) -> Option<NodeId> {
+        let mut current = self.root;
+        loop {
+            let loc = self[current].location;
+            if !(loc.start <= offset && offset <= loc.end) {
+                return None;
+            }
+            match self[current].children.iter().find(|&&c| {
+                let cl = self[c].location;
+                cl.start <= offset && offset <= cl.end
+            }) {
+                Some(&c) => current = c,
+                None => return Some(current),
+            }
+        }
+    }
+
+    pub fn children_of_type<'s>(&'s self, id: NodeId, ty: SyntaxT) -> impl Iterator<Item = NodeId> + use<'s, 'a, 'b> {
+        self.children_of(id).filter(move |&c| SyntaxT::from(&self[c].data) == ty)
+    }
+
+    pub fn ancestors<'s>(&'s self, id: NodeId) -> impl Iterator<Item = NodeId> + use<'s, 'a, 'b> {
+        std::iter::successors(self[id].parent, move |&p| self[p].parent)
+    }
+
+    pub fn nearest_ancestor_of_type(&self, id: NodeId, ty: SyntaxT) -> Option<NodeId> {
+        self.ancestors(id).find(|&a| SyntaxT::from(&self[a].data) == ty)
+    }
 }
 
 impl<'a, 'b> std::ops::Index<NodeId> for Forest<'a, 'b> {
@@ -201,6 +242,14 @@ impl<'a, 'b> std::ops::IndexMut<NodeId> for Forest<'a, 'b> {
     #[inline]
     fn index_mut(&mut self, id: NodeId) -> &mut Self::Output {
         &mut self.chunks[id.chunk() as usize].nodes[id.local() as usize]
+    }
+}
+
+impl<'s, 'a: 's, 'b: 's> IntoIterator for &'s Forest<'a, 'b> {
+    type Item = &'s SyntaxNode<'a, 'b>;
+    type IntoIter = Nodes<'s, 'a, 'b>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.nodes()
     }
 }
 
@@ -326,6 +375,52 @@ impl<'s, 'a, 'b> Iterator for NodeEntries<'s, 'a, 'b> {
             self.stack.push(child);
         }
         Some((id, node))
+    }
+}
+
+/// A pre-order traversal of [`SyntaxNode`] references inside a [`ChunkArena`].
+pub struct ChunkNodes<'s, 'a, 'b> {
+    arena: &'s ChunkArena<'a, 'b>,
+    stack: Vec<NodeId>,
+}
+
+impl<'s, 'a, 'b> Iterator for ChunkNodes<'s, 'a, 'b> {
+    type Item = &'s SyntaxNode<'a, 'b>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let id = self.stack.pop()?;
+        let node = &self.arena[id];
+        for &c in node.children.iter().rev() {
+            self.stack.push(c);
+        }
+        Some(node)
+    }
+}
+
+/// A post-order traversal of [`NodeId`] values inside a [`Forest`].
+pub struct PostOrderIds<'s, 'a, 'b> {
+    forest: &'s Forest<'a, 'b>,
+    stack: Vec<(NodeId, bool)>,
+}
+
+impl<'s, 'a, 'b> Iterator for PostOrderIds<'s, 'a, 'b> {
+    type Item = NodeId;
+
+    #[inline]
+    fn next(&mut self) -> Option<NodeId> {
+        loop {
+            let (id, visited) = self.stack.last_mut()?;
+            if *visited {
+                let id = *id;
+                self.stack.pop();
+                return Some(id);
+            }
+            *visited = true;
+            for &c in self.forest[*id].children.iter().rev() {
+                self.stack.push((c, false));
+            }
+        }
     }
 }
 

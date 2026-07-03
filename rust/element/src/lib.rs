@@ -115,8 +115,9 @@ pub mod prelude {
     };
     pub use crate::blocks::BlockName;
     pub use crate::data::{
-        ChunkArena, Forest, Interval, NodeArena, NodeEntries, NodeId, NodeIds, NodesByType, Nodes,
-        ParseArena, ParseForest, Syntax, SyntaxNode, SyntaxNodeBuilder, SyntaxT,
+        ChunkArena, ChunkNodes, Forest, Interval, NodeArena, NodeEntries, NodeId, NodeIds,
+        NodesByType, Nodes, ParseArena, ParseForest, PostOrderIds, Syntax, SyntaxNode,
+        SyntaxNodeBuilder, SyntaxT,
     };
     pub use crate::directive::HashDirective;
     pub use crate::from_input::{FromInput, InputExt};
