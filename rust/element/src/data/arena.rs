@@ -200,21 +200,25 @@ impl<'a, 'b> Forest<'a, 'b> {
         PostOrderIds { forest: self, stack: vec![(root, false)] }
     }
 
+    /// Return the narrowest node whose half-open span `[start, end)` contains
+    /// `offset`, or `None` if `offset` falls outside all top-level content.
+    ///
+    /// The root is a zero-width sentinel that does not span the buffer, so the
+    /// descent is driven purely by child containment rather than the current
+    /// node's own location.
     pub fn node_at_offset(&self, offset: usize) -> Option<NodeId> {
         let mut current = self.root;
         loop {
-            let loc = self[current].location;
-            if !(loc.start <= offset && offset <= loc.end) {
-                return None;
-            }
-            match self[current].children.iter().find(|&&c| {
+            let next = self[current].children.iter().copied().find(|&c| {
                 let cl = self[c].location;
-                cl.start <= offset && offset <= cl.end
-            }) {
-                Some(&c) => current = c,
-                None => return Some(current),
+                cl.start <= offset && offset < cl.end
+            });
+            match next {
+                Some(c) => current = c,
+                None => break,
             }
         }
+        (current != self.root).then_some(current)
     }
 
     pub fn children_of_type<'s>(&'s self, id: NodeId, ty: SyntaxT) -> impl Iterator<Item = NodeId> + use<'s, 'a, 'b> {
