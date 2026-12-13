@@ -1,5 +1,32 @@
 use super::{BumpVec, NodeId, Syntax, SyntaxNode, SyntaxT};
 
+/// Resolve ownership through the property drawer, not traversal order.
+fn id_target<'a, 'b, 's>(
+    node: &'s SyntaxNode<'a, 'b>,
+    get: impl Fn(NodeId) -> &'s SyntaxNode<'a, 'b>,
+) -> Option<(&'a str, NodeId)>
+where
+    'a: 's,
+    'b: 's,
+{
+    let Syntax::NodeProperty(property) = &node.data else {
+        return None;
+    };
+    if !property.key.eq_ignore_ascii_case("ID") || property.value.is_empty() {
+        return None;
+    }
+    let drawer = get(node.parent?);
+    if !matches!(drawer.data, Syntax::PropertyDrawer) {
+        return None;
+    }
+    let mut owner = drawer.parent?;
+    if matches!(get(owner).data, Syntax::Section) {
+        owner = get(owner).parent?;
+    }
+    matches!(get(owner).data, Syntax::Headline(_) | Syntax::OrgData)
+        .then_some((property.value, owner))
+}
+
 /// Deprecated alias for [`ChunkArena`].
 pub type NodeArena<'a, 'b> = ChunkArena<'a, 'b>;
 
@@ -82,6 +109,28 @@ impl<'a, 'b> ChunkArena<'a, 'b> {
     pub fn nodes(&self, root: NodeId) -> ChunkNodes<'_, 'a, 'b> {
         ChunkNodes { arena: self, stack: vec![root] }
     }
+
+    /// Iterate over `ID` properties below `root` in source order, yielding
+    /// each value and its owning headline or document node. Values borrow the
+    /// parsed input; duplicate IDs are returned without choosing a winner.
+    pub fn id_targets<'s>(
+        &'s self,
+        root: NodeId,
+    ) -> impl Iterator<Item = (&'a str, NodeId)> + use<'s, 'a, 'b> {
+        self.nodes(root).filter_map(move |node| id_target(node, |id| self.get(id)))
+    }
+
+    /// Iterate over `(ID, headline byte offset)` pairs below `root`.
+    /// Document-level IDs are excluded; use [`Self::id_targets`] for those.
+    pub fn id_headlines<'s>(
+        &'s self,
+        root: NodeId,
+    ) -> impl Iterator<Item = (&'a str, usize)> + use<'s, 'a, 'b> {
+        self.id_targets(root).filter_map(move |(value, owner)| {
+            let node = self.get(owner);
+            matches!(node.data, Syntax::Headline(_)).then_some((value, node.location.start))
+        })
+    }
 }
 
 impl<'a, 'b> Default for ChunkArena<'a, 'b> {
@@ -147,6 +196,13 @@ impl<'a, 'b> Forest<'a, 'b> {
     #[inline]
     pub fn nodes(&self) -> Nodes<'_, 'a, 'b> {
         self.iter(self.root)
+    }
+
+    /// Iterate over `ID` properties in document order, yielding each value
+    /// and its owning headline or document node, including across chunks.
+    /// Duplicate IDs are returned without choosing a winner.
+    pub fn id_targets<'s>(&'s self) -> impl Iterator<Item = (&'a str, NodeId)> + use<'s, 'a, 'b> {
+        self.entries().filter_map(move |(_, node)| id_target(node, |id| &self[id]))
     }
 
     /// Return the source text slice that corresponds to this node's location.

@@ -137,6 +137,46 @@ fn chunk_arena_nodes_traverses_from_root() {
     );
 }
 
+const IDS: &str = ":PROPERTIES:\n:ID: document\n:END:\n\
+* Parent\n:PROPERTIES:\n:ID: repeated\n:END:\n\
+** Child\n:PROPERTIES:\n:id: child\n:END:\n\
+* Other\n:PROPERTIES:\n:ID: repeated\n:END:\n";
+
+#[test]
+fn forest_id_targets_tracks_document_and_nested_headline_owners() {
+    let doc = parse(IDS);
+    let targets: Vec<_> = doc.forest.id_targets().collect();
+    assert_eq!(targets[0], ("document", doc.forest.root()));
+    let headlines: Vec<_> = targets[1..]
+        .iter()
+        .map(|&(value, owner)| (value, doc.forest[owner].location.start))
+        .collect();
+    assert_eq!(
+        headlines,
+        [
+            ("repeated", IDS.find("* Parent").unwrap()),
+            ("child", IDS.find("** Child").unwrap()),
+            ("repeated", IDS.find("* Other").unwrap()),
+        ],
+    );
+}
+
+#[test]
+fn chunk_id_headlines_excludes_document_id() {
+    let bump = bumpalo::Bump::new();
+    let mut parser = Parser::new(IDS, ParseGranularity::Object, DefaultEnvironment, &bump);
+    let (arena, root) = parser.parse_buffer();
+    assert_eq!(arena.id_targets(root).count(), 4);
+    assert_eq!(
+        arena.id_headlines(root).collect::<Vec<_>>(),
+        [
+            ("repeated", IDS.find("* Parent").unwrap()),
+            ("child", IDS.find("** Child").unwrap()),
+            ("repeated", IDS.find("* Other").unwrap()),
+        ],
+    );
+}
+
 #[test]
 fn syntax_type_display_names_variants() {
     assert_eq!(SyntaxT::Headline.to_string(), "Headline");
